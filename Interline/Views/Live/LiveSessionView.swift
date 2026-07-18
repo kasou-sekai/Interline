@@ -12,13 +12,16 @@ struct LiveSessionView: View {
     @AppStorage("captionFontScale") private var fontScale = 0.8
     @AppStorage("appleIntelligenceTranslationEnabled") private var aiTranslationEnabled = true
     @AppStorage("keepScreenAwake") private var keepScreenAwake = true
+    @AppStorage("showTranslationStatusIndicator") private var showStatusIndicator = true
+    @AppStorage("showTranslationErrorNotifications") private var showErrorNotifications = true
     @State private var translationConfiguration: TranslationSession.Configuration?
+    @State private var noticeDismissTask: Task<Void, Never>?
 
     var body: some View {
         GeometryReader { geometry in
             Group {
                 if showsLanguageHome {
-                    languageHome
+                    languageHome(isLandscape: geometry.size.width > geometry.size.height)
                 } else {
                     liveTranscript(size: geometry.size)
                 }
@@ -32,10 +35,13 @@ struct LiveSessionView: View {
                 .padding(.top, 8)
         }
         .overlay(alignment: .top) {
-            if controller.isActive, let notice = controller.notice {
+            if showErrorNotifications,
+               controller.isActive,
+               let notice = controller.notice {
                 noticeView(notice)
                     .padding(.horizontal, 82)
                     .padding(.top, 12)
+                    .transition(.opacity)
             }
         }
         .overlay(alignment: .bottomTrailing) {
@@ -46,14 +52,21 @@ struct LiveSessionView: View {
             fontScale = min(max(fontScale, 0.55), 1.4)
             controller.configureAIRefinement(enabled: aiTranslationEnabled)
             updateIdleTimer()
+            scheduleNoticeDismissal()
         }
         .onChange(of: aiTranslationEnabled) {
             controller.configureAIRefinement(enabled: aiTranslationEnabled)
         }
         .onChange(of: controller.isActive) { updateIdleTimer() }
         .onChange(of: keepScreenAwake) { updateIdleTimer() }
+        .onChange(of: controller.notice) { scheduleNoticeDismissal() }
+        .onChange(of: controller.errorMessage) { discardHiddenErrorIfNeeded() }
+        .onChange(of: showErrorNotifications) { handleErrorNotificationPreference() }
         .onChange(of: scenePhase) { handleScenePhaseChange() }
-        .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
+        .onDisappear {
+            UIApplication.shared.isIdleTimerDisabled = false
+            noticeDismissTask?.cancel()
+        }
         .task(id: translationPairID) {
             await rebuildTranslationConfiguration()
         }
@@ -82,20 +95,30 @@ struct LiveSessionView: View {
         .accessibilityLabel("Menu")
     }
 
-    private var languageHome: some View {
-        VStack(spacing: 14) {
-            languageButton(controller.sourceLanguage, field: .source)
+    private func languageHome(isLandscape: Bool) -> some View {
+        VStack(spacing: isLandscape ? 22 : 30) {
+            Text("Interline")
+                .font(.system(size: 42, weight: .bold, design: .rounded))
+                .offset(y: isLandscape ? -4 : -10)
+                .accessibilityAddTraits(.isHeader)
 
-            Image(systemName: "arrow.down")
-                .font(.headline.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
-
-            languageButton(controller.targetLanguage, field: .target)
+            if isLandscape {
+                HStack(spacing: 18) {
+                    languageButton(controller.sourceLanguage, field: .source)
+                    languageArrow(systemName: "arrow.right")
+                    languageButton(controller.targetLanguage, field: .target)
+                }
+            } else {
+                VStack(spacing: 14) {
+                    languageButton(controller.sourceLanguage, field: .source)
+                    languageArrow(systemName: "arrow.down")
+                    languageButton(controller.targetLanguage, field: .target)
+                }
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(.horizontal, 24)
-        .padding(.bottom, 48)
+        .padding(.bottom, isLandscape ? 0 : 36)
     }
 
     private func languageButton(_ language: LanguageOption, field: LanguageField) -> some View {
@@ -112,7 +135,7 @@ struct LiveSessionView: View {
                 }
             }
         } label: {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Text(language.name)
                     .font(.title2.weight(.semibold))
                     .lineLimit(1)
@@ -121,11 +144,11 @@ struct LiveSessionView: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
             }
-            .frame(minWidth: 210)
-            .padding(.vertical, 4)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 10)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.glass)
-        .buttonBorderShape(.capsule)
+        .buttonStyle(.plain)
         .disabled(controller.state != .idle)
         .accessibilityLabel(
             field == .source
@@ -134,24 +157,24 @@ struct LiveSessionView: View {
         )
     }
 
+    private func languageArrow(systemName: String) -> some View {
+        Image(systemName: systemName)
+            .font(.headline.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .accessibilityHidden(true)
+    }
+
     private func noticeView(_ notice: String) -> some View {
         HStack(spacing: 10) {
             Image(systemName: "info.circle")
             Text(notice)
                 .font(.footnote)
                 .lineLimit(2)
-            Button {
-                controller.notice = nil
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.caption.weight(.bold))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Dismiss")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .glassEffect(.regular, in: .capsule)
+        .allowsHitTesting(false)
     }
 
     @ViewBuilder
@@ -176,7 +199,8 @@ struct LiveSessionView: View {
             language: language,
             captions: controller.captions,
             isSource: isSource,
-            fontScale: fontScale
+            fontScale: fontScale,
+            showsStatusIndicator: showStatusIndicator
         )
         .background(Color.black)
     }
@@ -280,9 +304,46 @@ struct LiveSessionView: View {
 
     private var errorPresented: Binding<Bool> {
         Binding(
-            get: { controller.errorMessage != nil },
+            get: { showErrorNotifications && controller.errorMessage != nil },
             set: { if !$0 { controller.errorMessage = nil } }
         )
+    }
+
+    private func scheduleNoticeDismissal() {
+        noticeDismissTask?.cancel()
+        guard let notice = controller.notice else { return }
+        guard showErrorNotifications else {
+            controller.notice = nil
+            return
+        }
+
+        noticeDismissTask = Task {
+            do {
+                try await Task.sleep(for: .seconds(4))
+            } catch {
+                return
+            }
+            guard controller.notice == notice else { return }
+            withAnimation(.easeOut(duration: 0.2)) {
+                controller.notice = nil
+            }
+        }
+    }
+
+    private func handleErrorNotificationPreference() {
+        if showErrorNotifications {
+            scheduleNoticeDismissal()
+        } else {
+            noticeDismissTask?.cancel()
+            controller.notice = nil
+            controller.errorMessage = nil
+        }
+    }
+
+    private func discardHiddenErrorIfNeeded() {
+        if !showErrorNotifications {
+            controller.errorMessage = nil
+        }
     }
 
     private var translationPairID: String {
@@ -340,6 +401,7 @@ private struct TranscriptPane: View {
     let captions: [LiveCaption]
     let isSource: Bool
     let fontScale: Double
+    let showsStatusIndicator: Bool
 
     private var latestID: UUID? { captions.last?.id }
 
@@ -399,6 +461,9 @@ private struct TranscriptPane: View {
                 .textSelection(.enabled)
         } else if caption.translatedText.isEmpty {
             HStack(spacing: 8) {
+                if showsStatusIndicator {
+                    TranslationStatusIndicator(state: caption.translationState)
+                }
                 ProgressView()
                     .controlSize(.small)
                 Text("Translating…")
@@ -407,10 +472,15 @@ private struct TranscriptPane: View {
             .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
         } else {
-            Text(caption.translatedText)
-                .font(.system(size: CGFloat(22 * fontScale), weight: .medium))
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .textSelection(.enabled)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                if showsStatusIndicator {
+                    TranslationStatusIndicator(state: caption.translationState)
+                }
+                Text(caption.translatedText)
+                    .font(.system(size: CGFloat(22 * fontScale), weight: .medium))
+                    .textSelection(.enabled)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 

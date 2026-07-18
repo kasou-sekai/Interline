@@ -11,6 +11,8 @@ struct SettingsView: View {
     @AppStorage("captionFontScale") private var fontScale = 0.8
     @AppStorage("appleIntelligenceTranslationEnabled") private var aiTranslationEnabled = true
     @AppStorage("keepScreenAwake") private var keepScreenAwake = true
+    @AppStorage("showTranslationStatusIndicator") private var showStatusIndicator = true
+    @AppStorage("showTranslationErrorNotifications") private var showErrorNotifications = true
     @State private var confirmClear = false
     @State private var clearMessage: String?
 
@@ -61,6 +63,19 @@ struct SettingsView: View {
                     Text(aiTranslationEnabled
                          ? "Completed sentences are refined on device using recent context."
                          : "Only the system translation will be shown.")
+                }
+
+                Section {
+                    Toggle(isOn: $showStatusIndicator) {
+                        Label("Translation status lights", systemImage: "circlebadge.3.fill")
+                    }
+                    Toggle(isOn: $showErrorNotifications) {
+                        Label("Error notifications", systemImage: "exclamationmark.bubble")
+                    }
+                } header: {
+                    Text("Live translation")
+                } footer: {
+                    Text("Status lights show refinement progress. Error notifications disappear automatically after a few seconds.")
                 }
 
                 Section {

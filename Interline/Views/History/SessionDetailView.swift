@@ -7,6 +7,7 @@ struct SessionDetailView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
+    @AppStorage("showTranslationStatusIndicator") private var showStatusIndicator = true
     @State private var editingTitle = false
     @State private var draftTitle = ""
     @State private var copied = false
@@ -133,9 +134,14 @@ struct SessionDetailView: View {
             }
 
             LabeledContent {
-                Text(caption.translatedText)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled)
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    if showStatusIndicator {
+                        TranslationStatusIndicator(state: caption.translationState)
+                    }
+                    Text(caption.translatedText)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                }
             } label: {
                 Text(session.targetLanguage.shortName)
                     .font(.caption.weight(.semibold))

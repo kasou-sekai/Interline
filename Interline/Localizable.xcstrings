@@ -210,6 +210,9 @@
         }
       }
     },
+    "Apple Intelligence refinement complete" : {
+
+    },
     "Audio input changed. Tap Start to reconnect." : {
       "localizations" : {
         "zh-Hans" : {
@@ -610,9 +613,6 @@
         }
       }
     },
-    "Dismiss" : {
-
-    },
     "Display" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -843,6 +843,9 @@
         }
       }
     },
+    "Error notifications" : {
+
+    },
     "Export Markdown" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1054,6 +1057,9 @@
           }
         }
       }
+    },
+    "Live translation" : {
+
     },
     "Local data" : {
       "localizations" : {
@@ -1510,6 +1516,9 @@
         }
       }
     },
+    "Refinement unavailable or translation failed" : {
+
+    },
     "Refining" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -1812,6 +1821,9 @@
           }
         }
       }
+    },
+    "Status lights show refinement progress. Error notifications disappear automatically after a few seconds." : {
+
     },
     "Summary" : {
 
@@ -2128,6 +2140,9 @@
         }
       }
     },
+    "Translation status lights" : {
+
+    },
     "Unable to clean up the failed conversation: %@" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2268,6 +2283,9 @@
           }
         }
       }
+    },
+    "Waiting for Apple Intelligence refinement" : {
+
     },
     "Waiting for translation" : {
       "extractionState" : "stale",

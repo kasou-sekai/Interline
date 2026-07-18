@@ -1,0 +1,27 @@
+import SwiftUI
+
+struct TranslationStatusIndicator: View {
+    let state: TranslationState
+
+    var body: some View {
+        if let appearance {
+            Image(systemName: "circle.fill")
+                .font(.system(size: 8, weight: .semibold))
+                .foregroundStyle(appearance.color)
+                .accessibilityLabel(appearance.label)
+        }
+    }
+
+    private var appearance: (color: Color, label: LocalizedStringKey)? {
+        switch state {
+        case .queued, .draft, .refining:
+            (.orange, "Waiting for Apple Intelligence refinement")
+        case .refined:
+            (.green, "Apple Intelligence refinement complete")
+        case .unrefined, .failed:
+            (.red, "Refinement unavailable or translation failed")
+        case .aiDisabled:
+            nil
+        }
+    }
+}
