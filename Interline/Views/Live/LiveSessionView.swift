@@ -29,7 +29,7 @@ struct LiveSessionView: View {
         .overlay(alignment: .topLeading) {
             menuButton
                 .padding(.leading, 4)
-                .padding(.top, 2)
+                .padding(.top, 8)
         }
         .overlay(alignment: .top) {
             if controller.isActive, let notice = controller.notice {
@@ -74,8 +74,8 @@ struct LiveSessionView: View {
     private var menuButton: some View {
         Button(action: openMenu) {
             Image(systemName: "line.3.horizontal")
-                .font(.system(size: 17, weight: .semibold))
-                .frame(width: 44, height: 44)
+                .font(.system(size: 15, weight: .semibold))
+                .frame(width: 36, height: 36)
         }
         .buttonStyle(.glass)
         .buttonBorderShape(.circle)

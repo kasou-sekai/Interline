@@ -35,9 +35,13 @@ struct HistorySidebar: View {
                         sessionButton(session)
                             .listRowBackground(Color.clear)
                             .listRowSeparator(.hidden)
+                            .listRowInsets(
+                                EdgeInsets(top: 3, leading: 14, bottom: 3, trailing: 14)
+                            )
                     }
                     .listStyle(.plain)
                     .scrollContentBackground(.hidden)
+                    .environment(\.defaultMinListRowHeight, 48)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -73,40 +77,41 @@ struct HistorySidebar: View {
     private var header: some View {
         HStack {
             Text("History")
-                .font(.title2.bold())
+                .font(.headline)
                 .accessibilityAddTraits(.isHeader)
             Spacer()
             Button(action: close) {
                 Image(systemName: "xmark")
-                    .font(.body.weight(.semibold))
-                    .frame(width: 42, height: 42)
+                    .font(.system(size: 14, weight: .semibold))
+                    .frame(width: 36, height: 36)
             }
             .buttonStyle(.glass)
             .buttonBorderShape(.circle)
             .accessibilityLabel("Close menu")
         }
-        .padding(18)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
     }
 
     private func sessionButton(_ session: SessionRecord) -> some View {
         Button {
             selectSession(session)
         } label: {
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(session.title)
-                    .font(.headline)
+                    .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
-                    .lineLimit(2)
-                HStack(spacing: 6) {
+                    .lineLimit(1)
+                HStack(spacing: 4) {
                     Text(AppFormatters.sessionDate.string(from: session.startedAt))
                     Text("·")
                     Text("\(session.sourceLanguage.shortName) → \(session.targetLanguage.shortName)")
                 }
-                .font(.caption)
+                .font(.caption2)
                 .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.vertical, 9)
+            .padding(.vertical, 4)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -130,13 +135,14 @@ struct HistorySidebar: View {
     private var settingsButton: some View {
         Button(action: openSettings) {
             Label("Settings", systemImage: "gearshape")
-                .font(.headline)
+                .font(.subheadline.weight(.semibold))
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, 4)
         }
         .buttonStyle(.glass)
         .buttonBorderShape(.capsule)
-        .padding(18)
+        .controlSize(.regular)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
     }
 
     private var renamePresented: Binding<Bool> {

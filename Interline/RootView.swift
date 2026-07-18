@@ -12,6 +12,8 @@ struct RootView: View {
     @State private var isCheckingBeforeStart = false
     @State private var selectedSession: SessionRecord?
     @State private var recoveryError: String?
+    @State private var menuDragOffset: CGFloat = 0
+    @State private var menuDragProgress: CGFloat = 0
 
     var body: some View {
         ZStack(alignment: .leading) {
@@ -31,21 +33,27 @@ struct RootView: View {
             if isMenuPresented {
                 Color.black.opacity(0.58)
                     .ignoresSafeArea()
+                    .opacity(1 - menuDragProgress)
                     .contentShape(Rectangle())
                     .onTapGesture(perform: dismissMenu)
                     .transition(.opacity)
 
                 GeometryReader { geometry in
+                    let sidebarWidth = min(geometry.size.width * 0.88, 430)
+
                     HistorySidebar(
                         selectSession: openSession,
                         openSettings: openSettings,
                         close: dismissMenu
                     )
-                    .frame(width: min(geometry.size.width * 0.88, 430))
+                    .frame(width: sidebarWidth)
                     .padding(.vertical, 8)
                     .padding(.leading, 8)
-                    .transition(.move(edge: .leading).combined(with: .opacity))
+                    .offset(x: menuDragOffset)
+                    .simultaneousGesture(menuDismissGesture(width: sidebarWidth))
                 }
+                .transition(.move(edge: .leading))
+                .zIndex(1)
             }
         }
         .background(Color.black)
@@ -100,6 +108,8 @@ struct RootView: View {
     }
 
     private func presentMenu() {
+        menuDragOffset = 0
+        menuDragProgress = 0
         withAnimation(.smooth(duration: 0.28)) {
             isMenuPresented = true
         }
@@ -109,6 +119,27 @@ struct RootView: View {
         withAnimation(.smooth(duration: 0.24)) {
             isMenuPresented = false
         }
+    }
+
+    private func menuDismissGesture(width: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 8)
+            .onChanged { value in
+                menuDragOffset = min(0, value.translation.width)
+                menuDragProgress = min(1, abs(menuDragOffset) / width)
+            }
+            .onEnded { value in
+                let draggedFarEnough = value.translation.width < -(width * 0.25)
+                let flickedLeft = value.predictedEndTranslation.width < -(width * 0.4)
+
+                if draggedFarEnough || flickedLeft {
+                    dismissMenu()
+                } else {
+                    withAnimation(.smooth(duration: 0.22)) {
+                        menuDragOffset = 0
+                        menuDragProgress = 0
+                    }
+                }
+            }
     }
 
     private func openSession(_ session: SessionRecord) {
