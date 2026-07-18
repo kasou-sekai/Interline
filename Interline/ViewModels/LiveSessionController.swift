@@ -1,0 +1,718 @@
+import Foundation
+import Observation
+import SwiftData
+@preconcurrency import Translation
+import UIKit
+
+enum LiveSessionState: Equatable {
+    case idle
+    case starting
+    case listening
+    case paused
+    case ending
+}
+
+private struct TranslationJob {
+    let sessionID: UUID
+    let captionID: UUID
+    let source: String
+    let isSourceStable: Bool
+}
+
+private struct RefinementJob {
+    let sessionID: UUID
+    let captionID: UUID
+    let source: String
+    /// Kept locally only as a safe fallback; never included in the AI prompt.
+    let fallbackDraft: String
+    let previousCaptionID: UUID?
+    let sourceLanguage: LanguageOption
+    let targetLanguage: LanguageOption
+    let glossary: String
+}
+
+@MainActor
+@Observable
+final class LiveSessionController {
+    var sourceLanguage: LanguageOption = .english
+    var targetLanguage: LanguageOption = .simplifiedChinese
+    var glossary = ""
+    var state: LiveSessionState = .idle
+    var captions: [LiveCaption] = []
+    var elapsed: TimeInterval = 0
+    var notice: String?
+    var errorMessage: String?
+    var archivedCaptionCount = 0
+    private(set) var aiRefinementEnabled = true
+
+    private let transcription = AudioTranscriptionService()
+    private let refiner = ContextualTranslationRefiner()
+    private let summarizer = ConversationSummarizer()
+    private var translationQueue: [TranslationJob] = []
+    private var translationSignalContinuation: AsyncStream<Void>.Continuation?
+    private var translationLoopID: UUID?
+    private var activeTranslationJob: TranslationJob?
+    private var provisionalTranslationTask: Task<Void, Never>?
+    private var refinementQueue: [RefinementJob] = []
+    private var activeRefinementJob: RefinementJob?
+    private var isRefining = false
+    private var provisionalCaptionID: UUID?
+    private var recentFinalSegmentKeys: [Int64] = []
+    private var timerTask: Task<Void, Never>?
+    private var sessionRecord: SessionRecord?
+    private var savedCaptions: [UUID: CaptionRecord] = [:]
+    private var modelContext: ModelContext?
+    private var nextOrder = 0
+    private let maximumLiveCaptions = 500
+    private let maximumTranslationBacklog = 200
+    private let maximumRefinementBacklog = 12
+    private var abandonedSessionIDs: Set<UUID> = []
+
+    init() {
+        transcription.onUpdate = { [weak self] update in
+            self?.receive(update)
+        }
+        transcription.onInterruption = { [weak self] interrupted, message in
+            guard let self else { return }
+            self.notice = message
+            if interrupted, self.state == .listening { self.state = .paused }
+        }
+        transcription.onFailure = { [weak self] message in
+            Task { [weak self] in
+                await self?.handleTranscriptionFailure(message)
+            }
+        }
+    }
+
+    var isActive: Bool {
+        state != .idle
+    }
+
+    func configureAIRefinement(enabled: Bool) {
+        guard aiRefinementEnabled != enabled else { return }
+        aiRefinementEnabled = enabled
+        guard !enabled else { return }
+
+        let pendingIDs = Set(refinementQueue.map(\.captionID))
+        refinementQueue.removeAll(keepingCapacity: true)
+        for id in pendingIDs {
+            markAIRefinementDisabled(for: id)
+        }
+        for caption in captions where caption.translationState == .refining {
+            markAIRefinementDisabled(for: caption.id)
+        }
+        notice = String(localized: "Context refinement is off. Draft translations will be retained.")
+    }
+
+    /// TranslationSession is scoped to the lifetime of the view hosting
+    /// `.translationTask`. Keep the task alive here and never retain the session
+    /// on the controller after that view disappears.
+    func runTranslationSession(_ session: TranslationSession) async {
+        let loopID = UUID()
+        let signals = AsyncStream.makeStream(
+            of: Void.self,
+            bufferingPolicy: .bufferingNewest(1)
+        )
+        translationSignalContinuation?.finish()
+        translationLoopID = loopID
+        translationSignalContinuation = signals.continuation
+
+        defer {
+            signals.continuation.finish()
+            if translationLoopID == loopID {
+                translationLoopID = nil
+                translationSignalContinuation = nil
+            }
+        }
+
+        signals.continuation.yield(())
+        for await _ in signals.stream {
+            guard !Task.isCancelled, translationLoopID == loopID else { return }
+            while !translationQueue.isEmpty,
+                  !Task.isCancelled,
+                  translationLoopID == loopID {
+                do {
+                    // Wait to prepare until work actually exists. Transient model
+                    // failures stay in this task and retry instead of permanently
+                    // leaving the queue without a consumer.
+                    if !(await session.isReady) {
+                        try await session.prepareTranslation()
+                    }
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    notice = String(
+                        localized: "Translation model is not ready. Retrying: \(error.localizedDescription)"
+                    )
+                    do {
+                        try await Task.sleep(for: .seconds(2))
+                    } catch {
+                        return
+                    }
+                    continue
+                }
+                let job = translationQueue.removeFirst()
+                activeTranslationJob = job
+                let translated = await translate(job, using: session)
+                activeTranslationJob = nil
+                if !translated {
+                    guard !abandonedSessionIDs.contains(job.sessionID) else {
+                        releaseAbandonedSessionIfSafe(job.sessionID)
+                        return
+                    }
+                    translationQueue.insert(job, at: 0)
+                    return
+                }
+                releaseAbandonedSessionIfSafe(job.sessionID)
+            }
+        }
+    }
+
+    func start(in context: ModelContext) async {
+        guard state == .idle, sourceLanguage != targetLanguage else { return }
+        state = .starting
+        errorMessage = nil
+        notice = nil
+        modelContext = context
+        nextOrder = 0
+        elapsed = 0
+        captions.removeAll(keepingCapacity: true)
+        provisionalCaptionID = nil
+        recentFinalSegmentKeys.removeAll(keepingCapacity: true)
+        provisionalTranslationTask?.cancel()
+        provisionalTranslationTask = nil
+        translationQueue.removeAll { !$0.isSourceStable }
+        archivedCaptionCount = 0
+        savedCaptions.removeAll(keepingCapacity: true)
+
+        let title = "\(sourceLanguage.shortName) → \(targetLanguage.shortName) · \(AppFormatters.sessionDate.string(from: .now))"
+        let record = SessionRecord(
+            title: title,
+            sourceLanguage: sourceLanguage,
+            targetLanguage: targetLanguage,
+            glossaryText: glossary
+        )
+        context.insert(record)
+        sessionRecord = record
+        do {
+            try context.save()
+        } catch {
+            context.rollback()
+            sessionRecord = nil
+            modelContext = nil
+            state = .idle
+            errorMessage = String(localized: "Unable to save conversation: \(error.localizedDescription)")
+            return
+        }
+
+        do {
+            try await transcription.start(
+                language: sourceLanguage,
+                contextualStrings: glossaryTerms
+            )
+            state = .listening
+            startTimer()
+        } catch {
+            if let sessionRecord { context.delete(sessionRecord) }
+            do {
+                try context.save()
+            } catch {
+                context.rollback()
+                notice = String(localized: "Unable to clean up the failed conversation: \(error.localizedDescription)")
+            }
+            sessionRecord = nil
+            state = .idle
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func pause() {
+        guard state == .listening else { return }
+        transcription.pause()
+        state = .paused
+    }
+
+    func resume() async {
+        guard state == .paused else { return }
+        state = .starting
+        do {
+            try await transcription.resume()
+            state = .listening
+            notice = nil
+        } catch {
+            state = .paused
+            errorMessage = String(localized: "Unable to resume the microphone: \(error.localizedDescription)")
+        }
+    }
+
+    func end() async {
+        guard isActive, state != .ending else { return }
+        state = .ending
+        timerTask?.cancel()
+        timerTask = nil
+        provisionalTranslationTask?.cancel()
+        provisionalTranslationTask = nil
+        await transcription.stop()
+
+        let sessionID = sessionRecord?.id
+        let completedTranslations: Bool
+        if let sessionID {
+            completedTranslations = await waitForPendingWork(for: sessionID, timeout: 20)
+        } else {
+            completedTranslations = true
+        }
+
+        if let record = sessionRecord {
+            record.endedAt = .now
+            record.wasAIAvailable = record.captions.contains { $0.translationState == .refined }
+            do {
+                try modelContext?.save()
+            } catch {
+                errorMessage = String(localized: "Unable to save conversation: \(error.localizedDescription)")
+            }
+
+            let transcript = record.orderedCaptions.map {
+                ConversationTranscriptItem(
+                    source: $0.sourceText,
+                    translation: $0.translatedText
+                )
+            }
+            if let result = await summarizer.summarize(
+                transcript,
+                sourceLanguage: record.sourceLanguage,
+                targetLanguage: record.targetLanguage
+            ) {
+                record.title = result.title
+                record.summary = result.summary
+                do {
+                    try modelContext?.save()
+                } catch {
+                    errorMessage = String(localized: "Unable to save the conversation summary: \(error.localizedDescription)")
+                }
+            }
+        }
+        sessionRecord = nil
+        provisionalCaptionID = nil
+        captions.removeAll { !$0.isSourceStable }
+        state = .idle
+        if errorMessage == nil {
+            notice = completedTranslations
+                ? String(localized: "Conversation saved")
+                : String(localized: "Conversation saved. Some unfinished translations were marked as failed.")
+        }
+    }
+
+    func swapLanguages() {
+        guard state == .idle else { return }
+        (sourceLanguage, targetLanguage) = (targetLanguage, sourceLanguage)
+    }
+
+    private var glossaryTerms: [String] {
+        glossary.split(whereSeparator: { $0 == "\n" || $0 == "," || $0 == "，" })
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+    }
+
+    private func receive(_ update: TranscriptionUpdate) {
+        if update.isFinal, recentFinalSegmentKeys.contains(update.segmentKey) {
+            return
+        }
+
+        let captionID: UUID
+        if let provisionalCaptionID,
+           let index = captions.firstIndex(where: { $0.id == provisionalCaptionID }) {
+            captionID = provisionalCaptionID
+            let sourceChanged = captions[index].sourceText != update.text
+                || captions[index].isSourceStable != update.isFinal
+            captions[index].timestamp = update.timestamp
+            captions[index].sourceText = update.text
+            captions[index].isSourceStable = update.isFinal
+            if sourceChanged {
+                captions[index].translationState = .queued
+            }
+        } else {
+            // SpeechTranscriber can change a result's timestamp while stabilizing it.
+            // Keep one explicit provisional slot instead of treating that timestamp
+            // as the UI identity, otherwise stale gray rows remain on screen.
+            captions.removeAll { !$0.isSourceStable }
+            captionID = UUID()
+            captions.append(
+                LiveCaption(
+                    id: captionID,
+                    timestamp: update.timestamp,
+                    sourceText: update.text,
+                    translatedText: "",
+                    isSourceStable: update.isFinal,
+                    translationState: .queued,
+                    orderIndex: nextOrder
+                )
+            )
+            nextOrder += 1
+            trimLiveWindowIfNeeded()
+        }
+
+        guard update.isFinal else {
+            provisionalCaptionID = captionID
+            scheduleProvisionalTranslation(for: captionID)
+            return
+        }
+
+        provisionalTranslationTask?.cancel()
+        provisionalTranslationTask = nil
+        provisionalCaptionID = nil
+        captions.removeAll { !$0.isSourceStable }
+        recentFinalSegmentKeys.append(update.segmentKey)
+        if recentFinalSegmentKeys.count > 256 {
+            recentFinalSegmentKeys.removeFirst(recentFinalSegmentKeys.count - 256)
+        }
+        persistStableCaption(id: captionID)
+    }
+
+    private func persistStableCaption(id: UUID) {
+        guard let live = captions.first(where: { $0.id == id }) else { return }
+        if let record = sessionRecord, let context = modelContext {
+            let caption = CaptionRecord(
+                id: live.id,
+                timestamp: live.timestamp,
+                sourceText: live.sourceText,
+                orderIndex: live.orderIndex,
+                session: record
+            )
+            context.insert(caption)
+            savedCaptions[id] = caption
+            do {
+                try context.save()
+            } catch {
+                notice = String(localized: "Unable to save a caption: \(error.localizedDescription)")
+            }
+        }
+
+        enqueueTranslation(for: id, isSourceStable: true)
+    }
+
+    private func scheduleProvisionalTranslation(for id: UUID) {
+        guard let caption = captions.first(where: { $0.id == id }) else { return }
+        let expectedSource = caption.sourceText
+        provisionalTranslationTask?.cancel()
+        provisionalTranslationTask = Task { [weak self] in
+            do {
+                // Progressive transcription may update several times per second.
+                // Wait for a short quiet window so obsolete fragments cannot occupy
+                // the serial TranslationSession ahead of a completed sentence.
+                try await Task.sleep(for: .milliseconds(350))
+            } catch {
+                return
+            }
+            guard let self,
+                  let current = self.captions.first(where: { $0.id == id }),
+                  !current.isSourceStable,
+                  current.sourceText == expectedSource else {
+                return
+            }
+            self.enqueueTranslation(for: id, isSourceStable: false)
+        }
+    }
+
+    private func enqueueTranslation(for id: UUID, isSourceStable: Bool) {
+        guard let live = captions.first(where: { $0.id == id }),
+              let sessionID = sessionRecord?.id else { return }
+        // SpeechTranscriber can revise a provisional segment many times. Keep only
+        // the newest waiting job for this caption; an in-flight stale result is
+        // rejected by `translate` below.
+        let job = TranslationJob(
+            sessionID: sessionID,
+            captionID: id,
+            source: live.sourceText,
+            isSourceStable: isSourceStable
+        )
+        if isSourceStable {
+            let stableBacklog = translationQueue.lazy.filter(\.isSourceStable).count
+            guard stableBacklog < maximumTranslationBacklog else {
+                updateCaption(
+                    id: id,
+                    translation: String(localized: "Translation failed"),
+                    state: .failed
+                )
+                notice = String(localized: "Translation backlog is full. A sentence was marked as failed.")
+                return
+            }
+            translationQueue.removeAll { $0.captionID == id }
+            let insertionIndex = translationQueue.firstIndex { !$0.isSourceStable }
+                ?? translationQueue.endIndex
+            translationQueue.insert(job, at: insertionIndex)
+        } else {
+            // There is only one live provisional caption. Replace any waiting
+            // provisional work and keep it behind every completed sentence.
+            translationQueue.removeAll { !$0.isSourceStable }
+            translationQueue.append(job)
+        }
+        translationSignalContinuation?.yield(())
+    }
+
+    private func translate(
+        _ job: TranslationJob,
+        using session: TranslationSession
+    ) async -> Bool {
+        do {
+            let response = try await session.translate(job.source)
+            guard !Task.isCancelled else { return false }
+            guard !abandonedSessionIDs.contains(job.sessionID) else { return true }
+            guard let live = captions.first(where: { $0.id == job.captionID }),
+                  live.sourceText == job.source,
+                  live.isSourceStable == job.isSourceStable else {
+                return true
+            }
+            updateCaption(id: job.captionID, translation: response.targetText, state: .draft)
+            guard job.isSourceStable else { return true }
+
+            guard aiRefinementEnabled else {
+                updateCaption(
+                    id: job.captionID,
+                    translation: response.targetText,
+                    state: .aiDisabled
+                )
+                return true
+            }
+            if refinementQueue.count < maximumRefinementBacklog {
+                refinementQueue.append(
+                    RefinementJob(
+                        sessionID: job.sessionID,
+                        captionID: job.captionID,
+                        source: job.source,
+                        fallbackDraft: response.targetText,
+                        previousCaptionID: previousCaptionID(before: job.captionID),
+                        sourceLanguage: sourceLanguage,
+                        targetLanguage: targetLanguage,
+                        glossary: glossary
+                    )
+                )
+                updateCaption(
+                    id: job.captionID,
+                    translation: response.targetText,
+                    state: .refining
+                )
+                drainRefinementQueueIfNeeded()
+            } else {
+                updateCaption(
+                    id: job.captionID,
+                    translation: response.targetText,
+                    state: .unrefined
+                )
+                notice = String(localized: "Refinement is busy. Some draft translations were retained.")
+            }
+            return true
+        } catch {
+            guard !Task.isCancelled else { return false }
+            guard !abandonedSessionIDs.contains(job.sessionID) else { return true }
+            guard let live = captions.first(where: { $0.id == job.captionID }),
+                  live.sourceText == job.source,
+                  live.isSourceStable == job.isSourceStable else {
+                return true
+            }
+            updateCaption(
+                id: job.captionID,
+                translation: String(localized: "Translation failed"),
+                state: .failed
+            )
+            notice = String(localized: "Some sentences could not be translated: \(error.localizedDescription)")
+            return true
+        }
+    }
+
+    private func drainRefinementQueueIfNeeded() {
+        guard !isRefining, !refinementQueue.isEmpty else { return }
+        isRefining = true
+        Task { [weak self] in
+            await self?.drainRefinementQueue()
+        }
+    }
+
+    private func drainRefinementQueue() async {
+        defer { isRefining = false }
+        while !refinementQueue.isEmpty {
+            let job = refinementQueue.removeFirst()
+            activeRefinementJob = job
+            let recentContext = translationContext(before: job.captionID)
+            let result = await refiner.refine(
+                source: job.source,
+                fallbackDraft: job.fallbackDraft,
+                recentContext: recentContext,
+                sourceLanguage: job.sourceLanguage,
+                targetLanguage: job.targetLanguage,
+                glossary: job.glossary
+            )
+            let wasAbandoned = abandonedSessionIDs.contains(job.sessionID)
+            activeRefinementJob = nil
+            releaseAbandonedSessionIfSafe(job.sessionID)
+            guard !wasAbandoned else { continue }
+            guard aiRefinementEnabled else {
+                updateCaption(
+                    id: job.captionID,
+                    translation: job.fallbackDraft,
+                    state: .aiDisabled
+                )
+                continue
+            }
+            switch result {
+            case .success(let current, let revisedPrevious):
+                updateCaption(id: job.captionID, translation: current, state: .refined)
+                if let previousCaptionID = job.previousCaptionID,
+                   let revisedPrevious {
+                    updateCaption(
+                        id: previousCaptionID,
+                        translation: revisedPrevious,
+                        state: .refined
+                    )
+                }
+            case .unavailable(let reason), .failed(let reason):
+                updateCaption(
+                    id: job.captionID,
+                    translation: job.fallbackDraft,
+                    state: .unrefined
+                )
+                notice = String(localized: "Apple Intelligence could not finish refinement: \(reason)")
+            }
+        }
+    }
+
+    private func markAIRefinementDisabled(for id: UUID) {
+        guard let caption = captions.first(where: { $0.id == id }) else { return }
+        updateCaption(id: id, translation: caption.translatedText, state: .aiDisabled)
+    }
+
+    private func updateCaption(id: UUID, translation: String, state: TranslationState) {
+        if let index = captions.firstIndex(where: { $0.id == id }) {
+            captions[index].translatedText = translation
+            captions[index].translationState = state
+        }
+        if let saved = savedCaptions[id]
+            ?? sessionRecord?.captions.first(where: { $0.id == id }) {
+            saved.translatedText = translation
+            saved.translationState = state
+            if state == .refined {
+                saved.session?.wasAIAvailable = true
+            }
+            do {
+                try modelContext?.save()
+            } catch {
+                notice = String(localized: "Unable to save a translation: \(error.localizedDescription)")
+            }
+            if state == .refined || state == .unrefined || state == .aiDisabled || state == .failed {
+                savedCaptions.removeValue(forKey: id)
+            }
+        }
+    }
+
+    private func previousCaptionID(before id: UUID) -> UUID? {
+        guard let currentOrder = captions.first(where: { $0.id == id })?.orderIndex else {
+            return nil
+        }
+        return captions
+            .filter { $0.isSourceStable && $0.orderIndex < currentOrder }
+            .max { $0.orderIndex < $1.orderIndex }?
+            .id
+    }
+
+    private func translationContext(before id: UUID) -> [TranslationContextItem] {
+        guard let currentOrder = captions.first(where: { $0.id == id })?.orderIndex else {
+            return []
+        }
+        return captions
+            .filter { $0.isSourceStable && $0.orderIndex < currentOrder }
+            .sorted { $0.orderIndex < $1.orderIndex }
+            .suffix(5)
+            .map {
+                TranslationContextItem(
+                    source: $0.sourceText,
+                    translation: $0.translatedText
+                )
+            }
+    }
+
+    private func handleTranscriptionFailure(_ message: String) async {
+        guard isActive, state != .ending else { return }
+        errorMessage = message
+        state = .paused
+        await transcription.abort()
+        await end()
+    }
+
+    private func waitForPendingWork(for sessionID: UUID, timeout: TimeInterval) async -> Bool {
+        translationSignalContinuation?.yield(())
+        drainRefinementQueueIfNeeded()
+        let deadline = Date.now.addingTimeInterval(timeout)
+        while hasPendingWork(for: sessionID) {
+            guard Date.now < deadline else {
+                abandonPendingWork(for: sessionID)
+                return false
+            }
+            do {
+                try await Task.sleep(for: .milliseconds(100))
+            } catch {
+                abandonPendingWork(for: sessionID)
+                return false
+            }
+        }
+        return true
+    }
+
+    private func hasPendingWork(for sessionID: UUID) -> Bool {
+        translationQueue.contains { $0.sessionID == sessionID }
+            || activeTranslationJob?.sessionID == sessionID
+            || refinementQueue.contains { $0.sessionID == sessionID }
+            || activeRefinementJob?.sessionID == sessionID
+    }
+
+    private func abandonPendingWork(for sessionID: UUID) {
+        abandonedSessionIDs.insert(sessionID)
+        translationQueue.removeAll { $0.sessionID == sessionID }
+        refinementQueue.removeAll { $0.sessionID == sessionID }
+
+        let unfinished = savedCaptions.compactMap { id, caption in
+            caption.session?.id == sessionID ? id : nil
+        }
+        for id in unfinished {
+            let draft = savedCaptions[id]?.translatedText ?? ""
+            if draft.isEmpty {
+                updateCaption(
+                    id: id,
+                    translation: String(localized: "Translation failed"),
+                    state: .failed
+                )
+            } else {
+                updateCaption(id: id, translation: draft, state: .unrefined)
+            }
+        }
+        releaseAbandonedSessionIfSafe(sessionID)
+    }
+
+    private func releaseAbandonedSessionIfSafe(_ sessionID: UUID) {
+        guard activeTranslationJob?.sessionID != sessionID,
+              activeRefinementJob?.sessionID != sessionID,
+              !translationQueue.contains(where: { $0.sessionID == sessionID }),
+              !refinementQueue.contains(where: { $0.sessionID == sessionID }) else {
+            return
+        }
+        abandonedSessionIDs.remove(sessionID)
+    }
+
+    private func trimLiveWindowIfNeeded() {
+        guard captions.count > maximumLiveCaptions else { return }
+        let overflow = captions.count - maximumLiveCaptions
+        let removable = captions.prefix(overflow).filter(\.isSourceStable)
+        guard !removable.isEmpty else { return }
+        let ids = Set(removable.map(\.id))
+        captions.removeAll { ids.contains($0.id) }
+        archivedCaptionCount += ids.count
+    }
+
+    private func startTimer() {
+        timerTask?.cancel()
+        timerTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard let self else { return }
+                if self.state == .listening { self.elapsed += 1 }
+            }
+        }
+    }
+}
