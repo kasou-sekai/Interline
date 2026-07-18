@@ -16,12 +16,17 @@ struct LiveSessionView: View {
     @AppStorage("showTranslationErrorNotifications") private var showErrorNotifications = true
     @State private var translationConfiguration: TranslationSession.Configuration?
     @State private var noticeDismissTask: Task<Void, Never>?
+    @State private var immersionTask: Task<Void, Never>?
+    @State private var isImmersed = false
 
     var body: some View {
         GeometryReader { geometry in
             Group {
                 if showsLanguageHome {
                     languageHome(isLandscape: geometry.size.width > geometry.size.height)
+                        .opacity(isImmersed ? 0 : 1)
+                        .allowsHitTesting(!isImmersed)
+                        .accessibilityHidden(isImmersed)
                 } else {
                     liveTranscript(size: geometry.size)
                 }
@@ -33,6 +38,9 @@ struct LiveSessionView: View {
             menuButton
                 .padding(.leading, 4)
                 .padding(.top, 8)
+                .opacity(isImmersed ? 0 : 1)
+                .allowsHitTesting(!isImmersed)
+                .accessibilityHidden(isImmersed)
         }
         .overlay(alignment: .top) {
             if showErrorNotifications,
@@ -47,12 +55,18 @@ struct LiveSessionView: View {
         .overlay(alignment: .bottomTrailing) {
             recordingControls
                 .padding([.trailing, .bottom], 4)
+                .opacity(isImmersed ? 0 : 1)
+                .allowsHitTesting(!isImmersed)
+                .accessibilityHidden(isImmersed)
         }
+        .animation(.easeInOut(duration: 0.25), value: isImmersed)
+        .simultaneousGesture(TapGesture().onEnded { registerScreenInteraction() })
         .onAppear {
             fontScale = min(max(fontScale, 0.55), 1.4)
             controller.configureAIRefinement(enabled: aiTranslationEnabled)
             updateIdleTimer()
             scheduleNoticeDismissal()
+            scheduleImmersion()
         }
         .onChange(of: aiTranslationEnabled) {
             controller.configureAIRefinement(enabled: aiTranslationEnabled)
@@ -62,10 +76,12 @@ struct LiveSessionView: View {
         .onChange(of: controller.notice) { scheduleNoticeDismissal() }
         .onChange(of: controller.errorMessage) { discardHiddenErrorIfNeeded() }
         .onChange(of: showErrorNotifications) { handleErrorNotificationPreference() }
+        .onChange(of: controller.state) { registerScreenInteraction() }
         .onChange(of: scenePhase) { handleScenePhaseChange() }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
             noticeDismissTask?.cancel()
+            immersionTask?.cancel()
         }
         .task(id: translationPairID) {
             await rebuildTranslationConfiguration()
@@ -82,6 +98,15 @@ struct LiveSessionView: View {
 
     private var showsLanguageHome: Bool {
         controller.state == .idle || controller.state == .ending
+    }
+
+    private var isImmersionEligible: Bool {
+        switch controller.state {
+        case .listening, .paused:
+            true
+        case .idle, .starting, .ending:
+            false
+        }
     }
 
     private var menuButton: some View {
@@ -200,7 +225,8 @@ struct LiveSessionView: View {
             captions: controller.captions,
             isSource: isSource,
             fontScale: fontScale,
-            showsStatusIndicator: showStatusIndicator
+            showsStatusIndicator: showStatusIndicator,
+            showsLanguageLabel: !isImmersed
         )
         .background(Color.black)
     }
@@ -214,7 +240,7 @@ struct LiveSessionView: View {
                     } label: {
                         Image(systemName: "stop.fill")
                             .font(.system(size: 17, weight: .bold))
-                            .frame(width: 46, height: 46)
+                            .frame(width: 52, height: 52)
                     }
                     .buttonStyle(.glass)
                     .buttonBorderShape(.circle)
@@ -226,6 +252,7 @@ struct LiveSessionView: View {
                 primaryRecordingButton
             }
         }
+        .frame(width: 52)
         .animation(.smooth(duration: 0.3), value: controller.state)
     }
 
@@ -346,6 +373,32 @@ struct LiveSessionView: View {
         }
     }
 
+    private func registerScreenInteraction() {
+        if isImmersed {
+            withAnimation(.easeInOut(duration: 0.25)) {
+                isImmersed = false
+            }
+        }
+        scheduleImmersion()
+    }
+
+    private func scheduleImmersion() {
+        immersionTask?.cancel()
+        guard scenePhase == .active, isImmersionEligible else { return }
+
+        immersionTask = Task {
+            do {
+                try await Task.sleep(for: .seconds(3))
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.25)) {
+                isImmersed = true
+            }
+        }
+    }
+
     private var translationPairID: String {
         "\(controller.sourceLanguage.rawValue)>\(controller.targetLanguage.rawValue)"
     }
@@ -384,6 +437,11 @@ struct LiveSessionView: View {
             controller.notice = String(localized: "Conversation paused while the app is in the background.")
         }
         updateIdleTimer()
+        if scenePhase == .active {
+            registerScreenInteraction()
+        } else {
+            immersionTask?.cancel()
+        }
     }
 
     private var supportedLanguages: [LanguageOption] {
@@ -402,17 +460,20 @@ private struct TranscriptPane: View {
     let isSource: Bool
     let fontScale: Double
     let showsStatusIndicator: Bool
+    let showsLanguageLabel: Bool
 
     private var latestID: UUID? { captions.last?.id }
 
     var body: some View {
         VStack(spacing: 10) {
-            Text(language.name)
-                .font(.subheadline.weight(.semibold))
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-                .glassEffect(.regular, in: .capsule)
-                .accessibilityAddTraits(.isHeader)
+            if showsLanguageLabel {
+                Text(language.name)
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .glassEffect(.regular, in: .capsule)
+                    .accessibilityAddTraits(.isHeader)
+            }
 
             GeometryReader { geometry in
                 ScrollViewReader { proxy in
