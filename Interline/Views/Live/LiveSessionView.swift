@@ -10,7 +10,7 @@ struct LiveSessionView: View {
 
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("captionFontScale") private var fontScale = 0.8
-    @AppStorage("appleIntelligenceTranslationEnabled") private var aiTranslationEnabled = true
+    @AppStorage("aiRefinementIntensity") private var aiRefinementIntensity = 75
     @AppStorage("keepScreenAwake") private var keepScreenAwake = true
     @AppStorage("showTranslationStatusIndicator") private var showStatusIndicator = true
     @AppStorage("showTranslationErrorNotifications") private var showErrorNotifications = true
@@ -20,6 +20,11 @@ struct LiveSessionView: View {
     @State private var noticeDismissTask: Task<Void, Never>?
     @State private var immersionTask: Task<Void, Never>?
     @State private var isImmersed = false
+    @State private var sourceScrollID: UUID?
+    @State private var targetScrollID: UUID?
+    @State private var browsingPane: TranscriptPaneSide?
+    @State private var returnToLatestRequest = UUID()
+    @State private var returnToLatestTask: Task<Void, Never>?
 
     var body: some View {
         GeometryReader { geometry in
@@ -73,17 +78,22 @@ struct LiveSessionView: View {
                 .allowsHitTesting(!isImmersed)
                 .accessibilityHidden(isImmersed)
         }
+        .overlay(alignment: .bottomLeading) {
+            returnToLatestButton
+                .padding(.leading, 16)
+                .padding(.bottom, 16)
+                .opacity(isImmersed ? 0 : 1)
+                .allowsHitTesting(!isImmersed)
+                .accessibilityHidden(isImmersed)
+        }
         .animation(.easeInOut(duration: 0.25), value: isImmersed)
         .simultaneousGesture(TapGesture().onEnded { registerScreenInteraction() })
         .onAppear {
             fontScale = min(max(fontScale, 0.55), 1.4)
-            controller.configureAIRefinement(enabled: aiTranslationEnabled)
+            controller.configureAIRefinement(level: aiRefinementIntensity)
             updateIdleTimer()
             scheduleNoticeDismissal()
             scheduleImmersion()
-        }
-        .onChange(of: aiTranslationEnabled) {
-            controller.configureAIRefinement(enabled: aiTranslationEnabled)
         }
         .onChange(of: controller.isActive) { updateIdleTimer() }
         .onChange(of: keepScreenAwake) { updateIdleTimer() }
@@ -96,6 +106,7 @@ struct LiveSessionView: View {
             UIApplication.shared.isIdleTimerDisabled = false
             noticeDismissTask?.cancel()
             immersionTask?.cancel()
+            returnToLatestTask?.cancel()
         }
         .task(id: translationPairID) {
             await rebuildTranslationConfiguration()
@@ -269,6 +280,10 @@ struct LiveSessionView: View {
             )
             .background(Color.black)
 
+        // Inline captions already keep both languages in one scroll view, so
+        // sentence-to-sentence synchronization and the center guide are only
+        // meaningful in the split layouts.
+
         case .stacked:
             VStack(spacing: 0) {
                 transcriptPane(language: controller.sourceLanguage, isSource: true)
@@ -328,9 +343,64 @@ struct LiveSessionView: View {
             isSource: isSource,
             fontScale: fontScale,
             showsStatusIndicator: showStatusIndicator,
-            showsLanguageLabel: !isImmersed
+            showsLanguageLabel: !isImmersed,
+            scrollID: isSource ? $sourceScrollID : $targetScrollID,
+            isBrowsing: browsingPane != nil,
+            showsCenterGuide: browsingPane != nil,
+            returnToLatestRequest: returnToLatestRequest,
+            onManualScroll: { captionID in
+                browse(to: captionID, from: isSource ? .source : .target)
+            }
         )
         .background(Color.black)
+    }
+
+    @ViewBuilder
+    private var returnToLatestButton: some View {
+        if browsingPane != nil, !showsLanguageHome {
+            Button(action: returnToLatest) {
+                Label("Return to latest", systemImage: "arrow.down.to.line")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(minHeight: 44)
+            }
+            .buttonStyle(.glass)
+            .buttonBorderShape(.capsule)
+            .accessibilityLabel("Return to latest captions")
+        }
+    }
+
+    private func browse(to captionID: UUID, from pane: TranscriptPaneSide) {
+        guard controller.captions.contains(where: { $0.id == captionID }) else { return }
+        browsingPane = pane
+        if pane == .source {
+            targetScrollID = captionID
+        } else {
+            sourceScrollID = captionID
+        }
+        scheduleReturnToLatest()
+    }
+
+    private func returnToLatest() {
+        returnToLatestTask?.cancel()
+        browsingPane = nil
+        sourceScrollID = nil
+        targetScrollID = nil
+        returnToLatestRequest = UUID()
+    }
+
+    private func scheduleReturnToLatest() {
+        returnToLatestTask?.cancel()
+        returnToLatestTask = Task { @MainActor in
+            do {
+                try await Task.sleep(for: .seconds(10))
+            } catch {
+                return
+            }
+            guard !Task.isCancelled else { return }
+            withAnimation(.smooth(duration: 0.25)) {
+                returnToLatest()
+            }
+        }
     }
 
     private var recordingControls: some View {
@@ -580,6 +650,11 @@ private enum LanguageField {
     case target
 }
 
+private enum TranscriptPaneSide {
+    case source
+    case target
+}
+
 private struct InlineTranscriptPane: View {
     let sourceLanguage: LanguageOption
     let targetLanguage: LanguageOption
@@ -699,8 +774,14 @@ private struct TranscriptPane: View {
     let fontScale: Double
     let showsStatusIndicator: Bool
     let showsLanguageLabel: Bool
+    @Binding var scrollID: UUID?
+    let isBrowsing: Bool
+    let showsCenterGuide: Bool
+    let returnToLatestRequest: UUID
+    let onManualScroll: (UUID) -> Void
 
     private var latestID: UUID? { captions.last?.id }
+    @State private var isUserScrolling = false
 
     var body: some View {
         VStack(spacing: 10) {
@@ -717,6 +798,9 @@ private struct TranscriptPane: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 18) {
+                            Color.clear
+                                .frame(height: geometry.size.height / 2)
+
                             if captions.isEmpty {
                                 ContentUnavailableView(
                                     "Listening…",
@@ -728,21 +812,57 @@ private struct TranscriptPane: View {
                                         .id(caption.id)
                                 }
                             }
+
+                            Color.clear
+                                .frame(height: geometry.size.height / 2)
                         }
-                        .frame(
-                            minHeight: max(0, geometry.size.height - 24),
-                            alignment: .bottom
-                        )
+                        .scrollTargetLayout()
                         .padding(.horizontal, 18)
-                        .padding(.top, 8)
-                        .padding(.bottom, 110)
+                        .padding(.vertical, 8)
                     }
-                    .defaultScrollAnchor(.bottom)
+                    .scrollPosition(id: $scrollID, anchor: .center)
+                    .overlay {
+                        if showsCenterGuide {
+                            Rectangle()
+                                .fill(.white.opacity(0.55))
+                                .frame(height: 1)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .onAppear {
+                        scrollToLatest(using: proxy, animated: false)
+                    }
                     .onChange(of: latestID) {
+                        guard !isBrowsing else { return }
                         scrollToLatest(using: proxy)
                     }
                     .onChange(of: captions) {
+                        guard !isBrowsing else { return }
                         scrollToLatest(using: proxy)
+                    }
+                    .onChange(of: returnToLatestRequest) {
+                        scrollToLatest(using: proxy)
+                    }
+                    .onChange(of: scrollID) { _, captionID in
+                        guard isUserScrolling, let captionID else { return }
+                        onManualScroll(captionID)
+                    }
+                    .onScrollPhaseChange { _, newPhase in
+                        let wasUserScrolling = isUserScrolling
+                        isUserScrolling = newPhase.isScrolling && newPhase != .animating
+                        if isUserScrolling, let scrollID {
+                            onManualScroll(scrollID)
+                        } else if wasUserScrolling,
+                                  newPhase == .idle,
+                                  let scrollID {
+                            // Settle the sentence the user stopped on exactly
+                            // on the guide. The paired pane receives the same
+                            // id through `onManualScroll`.
+                            onManualScroll(scrollID)
+                            withAnimation(.smooth(duration: 0.2)) {
+                                proxy.scrollTo(scrollID, anchor: .center)
+                            }
+                        }
                     }
                 }
             }
@@ -783,10 +903,17 @@ private struct TranscriptPane: View {
         }
     }
 
-    private func scrollToLatest(using proxy: ScrollViewProxy) {
+    private func scrollToLatest(using proxy: ScrollViewProxy, animated: Bool = true) {
         guard let latestID else { return }
-        withAnimation(.smooth(duration: 0.2)) {
+        let scroll = {
             proxy.scrollTo(latestID, anchor: .bottom)
+        }
+        if animated {
+            withAnimation(.smooth(duration: 0.2)) {
+                scroll()
+            }
+        } else {
+            scroll()
         }
     }
 }

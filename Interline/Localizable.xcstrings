@@ -145,6 +145,9 @@
         }
       }
     },
+    "AI refinement" : {
+
+    },
     "AI summary" : {
       "localizations" : {
         "zh-Hans" : {
@@ -419,6 +422,7 @@
       }
     },
     "Completed sentences are refined on device using recent context." : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -443,6 +447,7 @@
       }
     },
     "Context refinement" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -1215,6 +1220,9 @@
     "On-device language models" : {
 
     },
+    "Only low-confidence captions are refined." : {
+
+    },
     "Only the system translation will be shown." : {
 
     },
@@ -1525,6 +1533,19 @@
         }
       }
     },
+    "Refine every %lld sentences or %lld words." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Refine every %1$lld sentences or %2$lld words."
+          }
+        }
+      }
+    },
+    "Refine every sentence with %lld recent captions." : {
+
+    },
     "Refinement is busy. Some draft translations were retained." : {
       "localizations" : {
         "zh-Hans" : {
@@ -1597,6 +1618,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "继续对话"
+          }
+        }
+      }
+    },
+    "Return to latest" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "回到最新"
+          }
+        }
+      }
+    },
+    "Return to latest captions" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "回到最新字幕"
           }
         }
       }
@@ -1968,6 +2009,9 @@
           }
         }
       }
+    },
+    "The slider balances translation quality, context, and on-device heat." : {
+
     },
     "The system language model is currently unavailable" : {
       "localizations" : {
