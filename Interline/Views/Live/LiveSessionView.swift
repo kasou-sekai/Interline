@@ -78,13 +78,9 @@ struct LiveSessionView: View {
                 .allowsHitTesting(!isImmersed)
                 .accessibilityHidden(isImmersed)
         }
-        .overlay(alignment: .bottomLeading) {
+        .overlay(alignment: .bottom) {
             returnToLatestButton
-                .padding(.leading, 16)
                 .padding(.bottom, 16)
-                .opacity(isImmersed ? 0 : 1)
-                .allowsHitTesting(!isImmersed)
-                .accessibilityHidden(isImmersed)
         }
         .animation(.easeInOut(duration: 0.25), value: isImmersed)
         .simultaneousGesture(TapGesture().onEnded { registerScreenInteraction() })
@@ -359,12 +355,12 @@ struct LiveSessionView: View {
     private var returnToLatestButton: some View {
         if browsingPane != nil, !showsLanguageHome {
             Button(action: returnToLatest) {
-                Label("Return to latest", systemImage: "arrow.down.to.line")
-                    .font(.subheadline.weight(.semibold))
-                    .frame(minHeight: 44)
+                Image(systemName: "arrow.down")
+                    .font(.system(size: 15, weight: .bold))
+                    .frame(width: 40, height: 40)
             }
             .buttonStyle(.glass)
-            .buttonBorderShape(.capsule)
+            .buttonBorderShape(.circle)
             .accessibilityLabel("Return to latest captions")
         }
     }
@@ -372,10 +368,12 @@ struct LiveSessionView: View {
     private func browse(to captionID: UUID, from pane: TranscriptPaneSide) {
         guard controller.captions.contains(where: { $0.id == captionID }) else { return }
         browsingPane = pane
-        if pane == .source {
-            targetScrollID = captionID
-        } else {
-            sourceScrollID = captionID
+        withAnimation(.smooth(duration: 0.25)) {
+            if pane == .source {
+                targetScrollID = captionID
+            } else {
+                sourceScrollID = captionID
+            }
         }
         scheduleReturnToLatest()
     }
@@ -821,7 +819,7 @@ private struct TranscriptPane: View {
                         .padding(.vertical, 8)
                     }
                     .scrollPosition(id: $scrollID, anchor: .center)
-                    .overlay {
+                    .background(alignment: .center) {
                         if showsCenterGuide {
                             Rectangle()
                                 .fill(.white.opacity(0.55))

@@ -165,6 +165,7 @@ final class LiveSessionController {
     private var stableCaptionsSinceRefinement = 0
     private var wordsSinceRefinement = 0
     private var pendingPeriodicCaptionIDs: [UUID] = []
+    private var hasShownCriticalThermalNotice = false
 
     init() {
         transcription.onUpdate = { [weak self] update in
@@ -194,6 +195,7 @@ final class LiveSessionController {
         stableCaptionsSinceRefinement = 0
         wordsSinceRefinement = 0
         pendingPeriodicCaptionIDs.removeAll(keepingCapacity: true)
+        hasShownCriticalThermalNotice = false
         guard wasEnabled, !policy.isEnabled else { return }
 
         let pendingIDs = Set(refinementQueue.flatMap { $0.captions.map(\.captionID) })
@@ -425,15 +427,25 @@ final class LiveSessionController {
         return Array(NSOrderedSet(array: terms)).compactMap { $0 as? String }.joined(separator: "\n")
     }
 
-    private var isThermallySafeForRefinement: Bool {
+    private func shouldPauseRefinementForThermalState() -> Bool {
         switch ProcessInfo.processInfo.thermalState {
-        case .serious, .critical:
-            false
-        case .nominal, .fair:
-            true
+        case .critical:
+            return true
+        case .nominal, .fair, .serious:
+            hasShownCriticalThermalNotice = false
+            return false
         @unknown default:
-            false
+            hasShownCriticalThermalNotice = false
+            return false
         }
+    }
+
+    private func showCriticalThermalNoticeIfNeeded() {
+        guard !hasShownCriticalThermalNotice else { return }
+        hasShownCriticalThermalNotice = true
+        notice = String(
+            localized: "Device temperature is critical. AI refinement is paused; fast translations will continue."
+        )
     }
 
     private func receive(_ update: TranscriptionUpdate) {
@@ -605,7 +617,8 @@ final class LiveSessionController {
                 )
                 return true
             }
-            guard isThermallySafeForRefinement else {
+            guard !shouldPauseRefinementForThermalState() else {
+                showCriticalThermalNoticeIfNeeded()
                 updateCaption(id: job.captionID, translation: response.targetText, state: .unrefined)
                 return true
             }
@@ -732,7 +745,8 @@ final class LiveSessionController {
         defer { isRefining = false }
         while !refinementQueue.isEmpty {
             let job = refinementQueue.removeFirst()
-            guard isThermallySafeForRefinement else {
+            guard !shouldPauseRefinementForThermalState() else {
+                showCriticalThermalNoticeIfNeeded()
                 retainDrafts(for: job, state: .unrefined)
                 continue
             }
@@ -910,12 +924,18 @@ final class LiveSessionController {
         guard let currentOrder = captions.first(where: { $0.id == id })?.orderIndex else {
             return []
         }
-        let priorCaptions = captions
-            .filter { $0.isSourceStable && $0.orderIndex < currentOrder }
-            .sorted { $0.orderIndex < $1.orderIndex }
-            .suffix(maximumCount)
+        // `suffix` returns an ArraySlice whose indices retain the offsets of the
+        // original array. Convert it back to an Array before pairing each
+        // caption with its predecessor so the `enumerated()` offsets are valid
+        // subscripts.
+        let priorCaptions = Array(
+            captions
+                .filter { $0.isSourceStable && $0.orderIndex < currentOrder }
+                .sorted { $0.orderIndex < $1.orderIndex }
+                .suffix(maximumCount)
+        )
         return priorCaptions.enumerated().map { index, caption in
-            let priorTimestamp = index > 0 ? priorCaptions[priorCaptions.index(before: index)].timestamp : nil
+            let priorTimestamp = index > 0 ? priorCaptions[index - 1].timestamp : nil
             return
                 TranslationContextItem(
                     source: caption.sourceText,

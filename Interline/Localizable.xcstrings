@@ -698,6 +698,9 @@
         }
       }
     },
+    "Device temperature is critical. AI refinement is paused; fast translations will continue." : {
+
+    },
     "Display" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -1737,16 +1740,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "继续对话"
-          }
-        }
-      }
-    },
-    "Return to latest" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "回到最新"
           }
         }
       }

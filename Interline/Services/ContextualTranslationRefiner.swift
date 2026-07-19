@@ -381,7 +381,7 @@ actor ContextualTranslationRefiner {
         - Write concise, idiomatic Simplified Chinese. Do not mirror English word order or keep English pronoun structure when natural Chinese would not.
         - When an English pronoun, demonstrative, or “it” has one clear antecedent in the supplied context, state that established entity, role, group, object, or concept explicitly instead of using an ambiguous third-person pronoun.
         - Do not invent an antecedent when the context is genuinely ambiguous. In that case use the least committal natural Chinese wording.
-        - Preserve quantities, dates, timing, modality, and causal relationships exactly, using natural Chinese expressions.
+        - Preserve quantities, dates, timing, percentages, measurements, and identifiers exactly. Write all numbers with Arabic digits rather than Chinese number characters.
         - The translation may restore a context-supported omitted subject or object to make Chinese readable, but may not add unsupported facts.
         """
     }
