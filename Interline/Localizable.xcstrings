@@ -56,6 +56,16 @@
         }
       }
     },
+    "%@ to %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ to %2$@"
+          }
+        }
+      }
+    },
     "%lld%%" : {
       "localizations" : {
         "zh-Hans" : {
@@ -266,7 +276,6 @@
       }
     },
     "Caption layout" : {
-      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -909,6 +918,16 @@
     },
     "History" : {
 
+    },
+    "Inline" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "行内"
+          }
+        }
+      }
     },
     "Interline" : {
 
@@ -1645,6 +1664,16 @@
         }
       }
     },
+    "Side by side" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "左右"
+          }
+        }
+      }
+    },
     "Simplified Chinese" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1786,6 +1815,16 @@
     },
     "Spoken language: %@" : {
 
+    },
+    "Stacked" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "上下"
+          }
+        }
+      }
     },
     "Start" : {
       "extractionState" : "stale",

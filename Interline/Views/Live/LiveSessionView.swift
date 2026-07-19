@@ -14,6 +14,8 @@ struct LiveSessionView: View {
     @AppStorage("keepScreenAwake") private var keepScreenAwake = true
     @AppStorage("showTranslationStatusIndicator") private var showStatusIndicator = true
     @AppStorage("showTranslationErrorNotifications") private var showErrorNotifications = true
+    @AppStorage("portraitCaptionLayout") private var portraitLayoutRawValue = CaptionLayout.stacked.rawValue
+    @AppStorage("landscapeCaptionLayout") private var landscapeLayoutRawValue = CaptionLayout.sideBySide.rawValue
     @State private var translationConfiguration: TranslationSession.Configuration?
     @State private var noticeDismissTask: Task<Void, Never>?
     @State private var immersionTask: Task<Void, Never>?
@@ -42,6 +44,17 @@ struct LiveSessionView: View {
                 .allowsHitTesting(!isImmersed)
                 .accessibilityHidden(isImmersed)
         }
+        .overlay(alignment: .topTrailing) {
+            GeometryReader { geometry in
+                layoutControl(size: geometry.size)
+                    .padding(.trailing, 4)
+                    .padding(.top, 8)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+            }
+            .opacity(isImmersed ? 0 : 1)
+            .allowsHitTesting(!isImmersed)
+            .accessibilityHidden(isImmersed)
+        }
         .overlay(alignment: .top) {
             if showErrorNotifications,
                controller.isActive,
@@ -54,7 +67,8 @@ struct LiveSessionView: View {
         }
         .overlay(alignment: .bottomTrailing) {
             recordingControls
-                .padding([.trailing, .bottom], 4)
+                .padding(.trailing, 16)
+                .padding(.bottom, 16)
                 .opacity(isImmersed ? 0 : 1)
                 .allowsHitTesting(!isImmersed)
                 .accessibilityHidden(isImmersed)
@@ -118,6 +132,45 @@ struct LiveSessionView: View {
         .buttonStyle(.glass)
         .buttonBorderShape(.circle)
         .accessibilityLabel("Menu")
+    }
+
+    private func preferredLayout(in size: CGSize) -> CaptionLayout {
+        let rawValue = isLandscape(size) ? landscapeLayoutRawValue : portraitLayoutRawValue
+        let defaultLayout: CaptionLayout = isLandscape(size) ? .sideBySide : .stacked
+        return CaptionLayout(rawValue: rawValue) ?? defaultLayout
+    }
+
+    @ViewBuilder
+    private func layoutControl(size: CGSize) -> some View {
+        if !showsLanguageHome {
+            let activeLayout = resolvedLayout(in: size)
+
+            Menu {
+                Section("Caption layout") {
+                    ForEach(CaptionLayout.allCases) { layout in
+                        Button {
+                            setPreferredLayout(layout, in: size)
+                            registerScreenInteraction()
+                        } label: {
+                            Label(
+                                layout.name,
+                                systemImage: layout == activeLayout ? "checkmark" : layout.symbolName
+                            )
+                        }
+                        .disabled(!isLayoutAvailable(layout, in: size))
+                    }
+                }
+            } label: {
+                Image(systemName: activeLayout.symbolName)
+                    .font(.system(size: 16, weight: .semibold))
+                    .frame(width: 36, height: 36)
+            }
+            .buttonStyle(.glass)
+            .buttonBorderShape(.circle)
+            .accessibilityLabel("Caption layout")
+            .accessibilityValue(Text(activeLayout.name))
+            .simultaneousGesture(TapGesture().onEnded { registerScreenInteraction() })
+        }
     }
 
     private func languageHome(isLandscape: Bool) -> some View {
@@ -204,19 +257,68 @@ struct LiveSessionView: View {
 
     @ViewBuilder
     private func liveTranscript(size: CGSize) -> some View {
-        if size.width > size.height || size.width >= 700 {
-            HStack(spacing: 0) {
-                transcriptPane(language: controller.sourceLanguage, isSource: true)
-                Divider()
-                transcriptPane(language: controller.targetLanguage, isSource: false)
-            }
-        } else {
+        switch resolvedLayout(in: size) {
+        case .inline:
+            InlineTranscriptPane(
+                sourceLanguage: controller.sourceLanguage,
+                targetLanguage: controller.targetLanguage,
+                captions: controller.captions,
+                fontScale: fontScale,
+                showsStatusIndicator: showStatusIndicator,
+                showsLanguageLabel: !isImmersed
+            )
+            .background(Color.black)
+
+        case .stacked:
             VStack(spacing: 0) {
                 transcriptPane(language: controller.sourceLanguage, isSource: true)
                 Divider()
                 transcriptPane(language: controller.targetLanguage, isSource: false)
             }
+
+        case .sideBySide:
+            HStack(spacing: 0) {
+                transcriptPane(language: controller.sourceLanguage, isSource: true)
+                Divider()
+                transcriptPane(language: controller.targetLanguage, isSource: false)
+            }
         }
+    }
+
+    private func resolvedLayout(in size: CGSize) -> CaptionLayout {
+        let preferredLayout = preferredLayout(in: size)
+        return isLayoutAvailable(preferredLayout, in: size) ? preferredLayout : .inline
+    }
+
+    private func setPreferredLayout(_ layout: CaptionLayout, in size: CGSize) {
+        if isLandscape(size) {
+            landscapeLayoutRawValue = layout.rawValue
+        } else {
+            portraitLayoutRawValue = layout.rawValue
+        }
+    }
+
+    private func isLandscape(_ size: CGSize) -> Bool {
+        size.width > size.height
+    }
+
+    private func isLayoutAvailable(_ layout: CaptionLayout, in size: CGSize) -> Bool {
+        switch layout {
+        case .inline:
+            true
+        case .stacked:
+            size.height >= minimumStackedHeight
+        case .sideBySide:
+            size.width >= minimumSideBySideWidth
+        }
+    }
+
+    private var minimumStackedHeight: CGFloat {
+        2 * max(235, 260 * fontScale)
+    }
+
+    private var minimumSideBySideWidth: CGFloat {
+        2 * max(260, 300 * fontScale)
     }
 
     private func transcriptPane(language: LanguageOption, isSource: Bool) -> some View {
@@ -449,9 +551,145 @@ struct LiveSessionView: View {
     }
 }
 
+private enum CaptionLayout: String, CaseIterable, Identifiable {
+    case inline
+    case stacked
+    case sideBySide
+
+    var id: String { rawValue }
+
+    var name: LocalizedStringKey {
+        switch self {
+        case .inline: "Inline"
+        case .stacked: "Stacked"
+        case .sideBySide: "Side by side"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .inline: "text.alignleft"
+        case .stacked: "rectangle.split.1x2"
+        case .sideBySide: "rectangle.split.2x1"
+        }
+    }
+}
+
 private enum LanguageField {
     case source
     case target
+}
+
+private struct InlineTranscriptPane: View {
+    let sourceLanguage: LanguageOption
+    let targetLanguage: LanguageOption
+    let captions: [LiveCaption]
+    let fontScale: Double
+    let showsStatusIndicator: Bool
+    let showsLanguageLabel: Bool
+
+    private var latestID: UUID? { captions.last?.id }
+
+    var body: some View {
+        VStack(spacing: 10) {
+            if showsLanguageLabel {
+                HStack(spacing: 8) {
+                    languageLabel(sourceLanguage)
+                    Image(systemName: "arrow.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                    languageLabel(targetLanguage)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("\(sourceLanguage.name) to \(targetLanguage.name)")
+            }
+
+            GeometryReader { geometry in
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 18) {
+                            if captions.isEmpty {
+                                ContentUnavailableView(
+                                    "Listening…",
+                                    systemImage: "translate"
+                                )
+                            } else {
+                                ForEach(captions) { caption in
+                                    captionRow(caption)
+                                        .id(caption.id)
+                                }
+                            }
+                        }
+                        .frame(
+                            minHeight: max(0, geometry.size.height - 24),
+                            alignment: .bottom
+                        )
+                        .padding(.horizontal, 18)
+                        .padding(.top, 8)
+                        .padding(.bottom, 110)
+                    }
+                    .defaultScrollAnchor(.bottom)
+                    .onChange(of: latestID) {
+                        scrollToLatest(using: proxy)
+                    }
+                    .onChange(of: captions) {
+                        scrollToLatest(using: proxy)
+                    }
+                }
+            }
+        }
+        .padding(.top, 10)
+    }
+
+    private func languageLabel(_ language: LanguageOption) -> some View {
+        Text(language.name)
+            .font(.subheadline.weight(.semibold))
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .glassEffect(.regular, in: .capsule)
+    }
+
+    @ViewBuilder
+    private func captionRow(_ caption: LiveCaption) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text(caption.sourceText)
+                .font(.system(size: CGFloat(22 * fontScale), weight: .medium))
+                .foregroundStyle(caption.isSourceStable ? .primary : .secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .textSelection(.enabled)
+
+            if caption.translatedText.isEmpty {
+                HStack(spacing: 8) {
+                    if showsStatusIndicator {
+                        TranslationStatusIndicator(state: caption.translationState)
+                    }
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Translating…")
+                        .font(.system(size: CGFloat(20 * fontScale)))
+                }
+                .foregroundStyle(.secondary)
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    if showsStatusIndicator {
+                        TranslationStatusIndicator(state: caption.translationState)
+                    }
+                    Text(caption.translatedText)
+                        .font(.system(size: CGFloat(22 * fontScale), weight: .medium))
+                        .textSelection(.enabled)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func scrollToLatest(using proxy: ScrollViewProxy) {
+        guard let latestID else { return }
+        withAnimation(.smooth(duration: 0.2)) {
+            proxy.scrollTo(latestID, anchor: .bottom)
+        }
+    }
 }
 
 private struct TranscriptPane: View {
