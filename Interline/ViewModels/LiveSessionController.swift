@@ -395,9 +395,8 @@ final class LiveSessionController {
         provisionalTranslationTask?.cancel()
         provisionalTranslationTask = Task { [weak self] in
             do {
-                // Progressive transcription may update several times per second.
-                // Wait for a short quiet window so obsolete fragments cannot occupy
-                // the serial TranslationSession ahead of a completed sentence.
+                // Let the recognizer settle momentary word revisions before using
+                // the low-latency translation session for a live preview.
                 try await Task.sleep(for: .milliseconds(350))
             } catch {
                 return

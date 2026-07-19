@@ -6,6 +6,67 @@ import Testing
 @MainActor
 struct InterlineTests {
     @Test
+    func testStableCaptionSegmenterCombinesShortPhrasesUntilSentenceEnd() {
+        var segmenter = StableCaptionSegmenter()
+
+        #expect(segmenter.appendFinalPhrase("Okay,", timestamp: 0, endTimestamp: 0.4).isEmpty)
+        #expect(segmenter.appendFinalPhrase("so today we are", timestamp: 0.45, endTimestamp: 0.8).isEmpty)
+        let updates = segmenter.appendFinalPhrase("going to finish.", timestamp: 0.82, endTimestamp: 1.3)
+
+        #expect(updates.map(\.text) == ["Okay, so today we are going to finish."])
+        #expect(updates.first?.isFinal == true)
+    }
+
+    @Test
+    func testStableCaptionSegmenterUsesNaturalPauseAsBoundaryAndFlushesRemainder() {
+        var segmenter = StableCaptionSegmenter()
+
+        #expect(segmenter.appendFinalPhrase("The first thought", timestamp: 0, endTimestamp: 0.4).isEmpty)
+        let updates = segmenter.appendFinalPhrase("The next thought", timestamp: 1.4, endTimestamp: 1.8)
+
+        #expect(updates.map(\.text) == ["The first thought"])
+        #expect(segmenter.flush()?.text == "The next thought")
+    }
+
+    @Test
+    func testStableCaptionSegmenterSplitsMultipleSentencesWithinOneRecognitionResult() {
+        var segmenter = StableCaptionSegmenter()
+
+        let updates = segmenter.appendFinalPhrase(
+            "Functional programming values purity. And it avoids hidden state.",
+            timestamp: 0,
+            endTimestamp: 3
+        )
+
+        #expect(updates.map(\.text) == [
+            "Functional programming values purity.",
+            "And it avoids hidden state."
+        ])
+    }
+
+    @Test
+    func testStableCaptionSegmenterKeepsSentenceAcrossRecognitionResultBoundary() {
+        var segmenter = StableCaptionSegmenter()
+
+        #expect(
+            segmenter.appendFinalPhrase(
+                "I kept reminding you at the beginning of the",
+                timestamp: 0,
+                endTimestamp: 2
+            ).isEmpty
+        )
+        let updates = segmenter.appendFinalPhrase(
+            "year that equal means equal, right?",
+            timestamp: 2.1,
+            endTimestamp: 3.5
+        )
+
+        #expect(updates.map(\.text) == [
+            "I kept reminding you at the beginning of the year that equal means equal, right?"
+        ])
+    }
+
+    @Test
     func testInterruptedSessionRecoveryFinalizesDurationAndTranslationStates() throws {
         let container = try makeContainer()
         let context = container.mainContext
