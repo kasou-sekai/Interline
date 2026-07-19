@@ -3,11 +3,34 @@ import CoreMedia
 import Foundation
 import Speech
 
-struct TranscriptionUpdate: Sendable {
+nonisolated struct TranscriptionUpdate: Sendable {
     let segmentKey: Int64
     let timestamp: TimeInterval
     let text: String
     let isFinal: Bool
+    /// The speech engine's mean token confidence when it supplies one. Keeping
+    /// this metadata separate from the displayed text lets later stages be
+    /// cautious without silently rewriting a transcript.
+    let confidence: Double?
+    /// Complete-sentence alternatives ranked by the speech engine. They are
+    /// hints for a contextual review, never text to display directly.
+    let alternatives: [String]
+
+    init(
+        segmentKey: Int64,
+        timestamp: TimeInterval,
+        text: String,
+        isFinal: Bool,
+        confidence: Double? = nil,
+        alternatives: [String] = []
+    ) {
+        self.segmentKey = segmentKey
+        self.timestamp = timestamp
+        self.text = text
+        self.isFinal = isFinal
+        self.confidence = confidence
+        self.alternatives = alternatives
+    }
 }
 
 /// SpeechTranscriber finalizes acoustically convenient phrases, which can be as
@@ -21,11 +44,21 @@ nonisolated struct StableCaptionSegmenter: Sendable {
         var endTimestamp: TimeInterval
         var text: String
         var estimatedWordCount: Int
+        var confidenceTotal: Double
+        var confidenceWeight: Int
+        var alternatives: [String]
     }
 
     private static let pauseBoundary: TimeInterval = 0.85
-    private static let maximumCaptionDuration: TimeInterval = 14
-    private static let maximumEstimatedWordCount = 42
+    // The earlier 14-second / 42-word caps split normal broadcast sentences
+    // such as "...what is the world of / work they will step into?". A caption
+    // may now grow to a full spoken sentence before a safety cap applies.
+    private static let maximumCaptionDuration: TimeInterval = 20
+    private static let maximumEstimatedWordCount = 75
+    /// Hold recognizer-provided terminal punctuation briefly. This is enough to
+    /// catch "offload the data. / analysis to..." without meaningfully delaying
+    /// a real completed sentence.
+    static let terminalConfirmationGrace: Duration = .milliseconds(750)
     private static let terminalCharacters: Set<Character> = [".", "!", "?", "。", "！", "？"]
     private static let closingCharacters: Set<Character> = ["\"", "'", "”", "’", ")", "]", "}", "》", "〉", "】"]
 
@@ -34,7 +67,9 @@ nonisolated struct StableCaptionSegmenter: Sendable {
     mutating func appendFinalPhrase(
         _ text: String,
         timestamp: TimeInterval,
-        endTimestamp: TimeInterval
+        endTimestamp: TimeInterval,
+        confidence: Double? = nil,
+        alternatives: [String] = []
     ) -> [TranscriptionUpdate] {
         let phrase = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !phrase.isEmpty else { return [] }
@@ -60,7 +95,13 @@ nonisolated struct StableCaptionSegmenter: Sendable {
                 contentsOf: appendFinalFragment(
                     fragment,
                     timestamp: fragmentStart,
-                    endTimestamp: fragmentEnd
+                    endTimestamp: fragmentEnd,
+                    confidence: confidence,
+                    alternatives: fragments.count == 1 ? alternatives : [],
+                    // Punctuation between fragments from the same recognizer
+                    // result is internally consistent; it is safe to honor it
+                    // immediately instead of treating "And" as a continuation.
+                    forceTerminalFlush: fragments.count > 1
                 )
             )
         }
@@ -70,16 +111,22 @@ nonisolated struct StableCaptionSegmenter: Sendable {
     private mutating func appendFinalFragment(
         _ text: String,
         timestamp: TimeInterval,
-        endTimestamp: TimeInterval
+        endTimestamp: TimeInterval,
+        confidence: Double?,
+        alternatives: [String],
+        forceTerminalFlush: Bool
     ) -> [TranscriptionUpdate] {
         let phrase = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !phrase.isEmpty else { return [] }
 
         var updates: [TranscriptionUpdate] = []
-        if let pending,
-           timestamp - pending.endTimestamp >= Self.pauseBoundary,
-           let update = flush() {
-            updates.append(update)
+        if let pending {
+            let hasNaturalPause = timestamp - pending.endTimestamp >= Self.pauseBoundary
+            let hasTerminal = Self.endsSentence(pending.text)
+            if hasNaturalPause || (hasTerminal && !Self.shouldContinue(after: pending, with: phrase)),
+               let update = flush() {
+                updates.append(update)
+            }
         }
 
         if pending == nil {
@@ -87,17 +134,40 @@ nonisolated struct StableCaptionSegmenter: Sendable {
                 timestamp: timestamp,
                 endTimestamp: max(timestamp, endTimestamp),
                 text: phrase,
-                estimatedWordCount: Self.estimatedWordCount(in: phrase)
+                estimatedWordCount: Self.estimatedWordCount(in: phrase),
+                confidenceTotal: (confidence ?? 0) * Double(max(1, phrase.count)),
+                confidenceWeight: confidence == nil ? 0 : max(1, phrase.count),
+                alternatives: Self.cleanedAlternatives(alternatives, excluding: phrase)
             )
         } else if var current = pending {
+            let previousText = current.text
+            let wasTerminalContinuation = Self.endsSentence(current.text)
+                && Self.shouldContinue(after: current, with: phrase)
+            if wasTerminalContinuation {
+                current.text = Self.removingTerminalPunctuation(from: current.text)
+            }
             current.text = Self.join(current.text, phrase)
             current.endTimestamp = max(current.endTimestamp, endTimestamp)
             current.estimatedWordCount += Self.estimatedWordCount(in: phrase)
+            if let confidence {
+                let weight = max(1, phrase.count)
+                current.confidenceTotal += confidence * Double(weight)
+                current.confidenceWeight += weight
+            }
+            current.alternatives = Self.combinedAlternatives(
+                existingText: wasTerminalContinuation
+                    ? Self.removingTerminalPunctuation(from: previousText)
+                    : previousText,
+                existingAlternatives: current.alternatives,
+                appendedText: phrase,
+                appendedAlternatives: alternatives
+            )
             pending = current
         }
 
         guard let pending else { return updates }
-        if Self.endsSentence(pending.text)
+        if forceTerminalFlush
+            || Self.isStandaloneAcknowledgement(pending.text)
             || pending.endTimestamp - pending.timestamp >= Self.maximumCaptionDuration
             || pending.estimatedWordCount >= Self.maximumEstimatedWordCount,
            let update = flush() {
@@ -113,8 +183,22 @@ nonisolated struct StableCaptionSegmenter: Sendable {
             segmentKey: Int64((pending.timestamp * 1_000).rounded()),
             timestamp: pending.timestamp,
             text: pending.text,
-            isFinal: true
+            isFinal: true,
+            confidence: pending.confidenceWeight > 0
+                ? pending.confidenceTotal / Double(pending.confidenceWeight)
+                : nil,
+            alternatives: pending.alternatives
         )
+    }
+
+    var hasTerminalAwaitingConfirmation: Bool {
+        guard let pending else { return false }
+        return Self.endsSentence(pending.text) && !Self.isStandaloneAcknowledgement(pending.text)
+    }
+
+    mutating func flushTerminalIfNeeded() -> TranscriptionUpdate? {
+        guard hasTerminalAwaitingConfirmation else { return nil }
+        return flush()
     }
 
     mutating func reset() {
@@ -128,6 +212,75 @@ nonisolated struct StableCaptionSegmenter: Sendable {
             return false
         }
         return terminalCharacters.contains(lastMeaningfulCharacter)
+    }
+
+    private static func shouldContinue(after caption: PendingCaption, with nextPhrase: String) -> Bool {
+        if caption.estimatedWordCount <= 3 && !isStandaloneAcknowledgement(caption.text) {
+            return true
+        }
+        guard let first = nextPhrase.first(where: { !$0.isWhitespace }) else { return false }
+        if first.isLowercase { return true }
+        let continuationStarters: Set<String> = [
+            "and", "but", "because", "which", "that", "who", "whose", "where", "when",
+            "while", "although", "as", "to", "of", "in", "for", "with", "by"
+        ]
+        let firstWord = nextPhrase
+            .split(whereSeparator: { !$0.isLetter })
+            .first
+            .map { $0.lowercased() } ?? ""
+        return continuationStarters.contains(firstWord)
+    }
+
+    private static func isStandaloneAcknowledgement(_ text: String) -> Bool {
+        let acknowledgement = normalizedForComparison(text)
+        let standaloneAcknowledgements: Set<String> = ["yes", "no", "okay", "ok", "right", "thanks"]
+        return endsSentence(text) && standaloneAcknowledgements.contains(acknowledgement)
+    }
+
+    private static func removingTerminalPunctuation(from text: String) -> String {
+        var result = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        while let last = result.last, closingCharacters.contains(last) {
+            result.removeLast()
+        }
+        if let last = result.last, terminalCharacters.contains(last) {
+            result.removeLast()
+        }
+        return result.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func cleanedAlternatives(_ alternatives: [String], excluding text: String) -> [String] {
+        let primary = normalizedForComparison(text)
+        var seen = Set<String>()
+        let unique = alternatives
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .filter { normalizedForComparison($0) != primary }
+            .filter { seen.insert(normalizedForComparison($0)).inserted }
+        return Array(unique.prefix(3))
+    }
+
+    private static func combinedAlternatives(
+        existingText: String,
+        existingAlternatives: [String],
+        appendedText: String,
+        appendedAlternatives: [String]
+    ) -> [String] {
+        let existingCandidates = [existingText] + existingAlternatives
+        let appendedCandidates = [appendedText] + cleanedAlternatives(
+            appendedAlternatives,
+            excluding: appendedText
+        )
+        let combined = (0..<min(3, max(existingCandidates.count, appendedCandidates.count))).map { index in
+            join(
+                existingCandidates[min(index, existingCandidates.count - 1)],
+                appendedCandidates[min(index, appendedCandidates.count - 1)]
+            )
+        }
+        return cleanedAlternatives(combined, excluding: join(existingText, appendedText))
+    }
+
+    private static func normalizedForComparison(_ text: String) -> String {
+        text.lowercased().filter { $0.isLetter || $0.isNumber }
     }
 
     private static func sentenceFragments(in text: String) -> [String] {
@@ -199,7 +352,7 @@ nonisolated struct StableCaptionSegmenter: Sendable {
     private static func join(_ lhs: String, _ rhs: String) -> String {
         guard let last = lhs.last, let first = rhs.first else { return lhs + rhs }
         let leftNeedsSpace = last.isASCII
-            && (last.isLetter || last.isNumber || [",", ";", ":"].contains(last))
+            && (last.isLetter || last.isNumber || [",", ";", ":", ".", "!", "?"].contains(last))
         let rightStartsWord = first.isASCII && (first.isLetter || first.isNumber)
         return leftNeedsSpace && rightStartsWord
             ? "\(lhs) \(rhs)"
@@ -351,6 +504,7 @@ final class AudioTranscriptionService {
     private var inputContinuation: AsyncStream<AnalyzerInput>.Continuation?
     private var analysisTask: Task<Void, Never>?
     private var resultsTask: Task<Void, Never>?
+    private var delayedCaptionFlushTask: Task<Void, Never>?
     private var notificationTasks: [Task<Void, Never>] = []
     private var tapInstalled = false
     private var currentLanguage: LanguageOption?
@@ -384,6 +538,36 @@ final class AudioTranscriptionService {
             contextualStrings: contextualStrings,
             preservingTimeline: false
         )
+    }
+
+    /// SpeechAnalyzer accepts context updates while it is running. This lets a
+    /// name that was repeated clearly in the current conversation help later
+    /// recognition, without persisting a hidden domain-specific vocabulary.
+    func updateContextualStrings(_ strings: [String]) {
+        let unique = Array(
+            NSOrderedSet(
+                array: strings
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+            )
+        )
+        .compactMap { $0 as? String }
+        let cleaned = Array(unique.prefix(50))
+        guard cleaned != currentContextualStrings else { return }
+        currentContextualStrings = cleaned
+        guard isRunning, let analyzer else { return }
+        Task { [weak self, analyzer, cleaned] in
+            let context = AnalysisContext()
+            context.contextualStrings[.general] = cleaned
+            do {
+                try await analyzer.setContext(context)
+            } catch {
+                // A context refresh is an optional quality improvement. The
+                // running recognizer remains useful if a system service rejects
+                // an update during a route change or finalization.
+                guard let self, self.isRunning else { return }
+            }
+        }
     }
 
     private func startPipeline(
@@ -447,7 +631,7 @@ final class AudioTranscriptionService {
             inputContinuation = streamAndContinuation.continuation
 
             let context = AnalysisContext()
-            context.contextualStrings[.general] = Array(contextualStrings.prefix(50))
+            context.contextualStrings[.general] = Array(currentContextualStrings.prefix(50))
             let analyzer = SpeechAnalyzer(
                 modules: [transcriber],
                 options: .init(priority: .userInitiated, modelRetention: .lingering)
@@ -460,9 +644,14 @@ final class AudioTranscriptionService {
                 do {
                     for try await result in transcriber.results {
                         guard !Task.isCancelled else { break }
-                        let text = String(result.text.characters)
+                        let attributedText = result.text
+                        let text = String(attributedText.characters)
                             .trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !text.isEmpty else { continue }
+                        let confidence = Self.meanConfidence(in: attributedText)
+                        let alternatives = result.alternatives.map {
+                            String($0.characters).trimmingCharacters(in: .whitespacesAndNewlines)
+                        }
                         let seconds = CMTimeGetSeconds(result.range.start)
                         let relativeTimestamp = seconds.isFinite ? max(0, seconds) : 0
                         let timestamp = (self?.timelineOffset ?? 0) + relativeTimestamp
@@ -476,19 +665,26 @@ final class AudioTranscriptionService {
                             endTimestamp
                         )
                         if result.isFinal {
+                            self?.delayedCaptionFlushTask?.cancel()
+                            self?.delayedCaptionFlushTask = nil
                             let updates = self?.captionSegmenter.appendFinalPhrase(
                                 text,
                                 timestamp: timestamp,
-                                endTimestamp: endTimestamp
+                                endTimestamp: endTimestamp,
+                                confidence: confidence,
+                                alternatives: alternatives
                             ) ?? []
                             updates.forEach { self?.onUpdate?($0) }
+                            self?.scheduleTerminalConfirmationIfNeeded()
                         } else {
                             self?.onUpdate?(
                                 TranscriptionUpdate(
                                     segmentKey: Int64((timestamp * 1_000).rounded()),
                                     timestamp: timestamp,
                                     text: text,
-                                    isFinal: false
+                                    isFinal: false,
+                                    confidence: confidence,
+                                    alternatives: alternatives
                                 )
                             )
                         }
@@ -572,6 +768,8 @@ final class AudioTranscriptionService {
     func stop() async {
         guard isRunning else { return }
         engine.stop()
+        delayedCaptionFlushTask?.cancel()
+        delayedCaptionFlushTask = nil
         if tapInstalled {
             engine.inputNode.removeTap(onBus: 0)
             tapInstalled = false
@@ -629,6 +827,8 @@ final class AudioTranscriptionService {
 
     private func abort(clearConfiguration: Bool) async {
         emitPendingCaption()
+        delayedCaptionFlushTask?.cancel()
+        delayedCaptionFlushTask = nil
         engine.stop()
         if tapInstalled {
             engine.inputNode.removeTap(onBus: 0)
@@ -653,6 +853,8 @@ final class AudioTranscriptionService {
 
     private func cleanUpAfterFailedStart() async {
         captionSegmenter.reset()
+        delayedCaptionFlushTask?.cancel()
+        delayedCaptionFlushTask = nil
         engine.stop()
         if tapInstalled {
             engine.inputNode.removeTap(onBus: 0)
@@ -680,6 +882,32 @@ final class AudioTranscriptionService {
         guard let update = captionSegmenter.flush() else { return }
         lastEmittedTimestamp = max(lastEmittedTimestamp, update.timestamp)
         onUpdate?(update)
+    }
+
+    private func scheduleTerminalConfirmationIfNeeded() {
+        guard captionSegmenter.hasTerminalAwaitingConfirmation else { return }
+        delayedCaptionFlushTask?.cancel()
+        delayedCaptionFlushTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: StableCaptionSegmenter.terminalConfirmationGrace)
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled,
+                  let update = self.captionSegmenter.flushTerminalIfNeeded() else {
+                return
+            }
+            self.lastEmittedTimestamp = max(self.lastEmittedTimestamp, update.timestamp)
+            self.onUpdate?(update)
+        }
+    }
+
+    private static func meanConfidence(in text: AttributedString) -> Double? {
+        let values = text.runs.compactMap { run in
+            run.transcriptionConfidence
+        }
+        guard !values.isEmpty else { return nil }
+        return values.reduce(0, +) / Double(values.count)
     }
 
     private func observeAudioSession() {

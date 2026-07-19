@@ -18,10 +18,10 @@ struct TranslationStatusIndicator: View {
             (.orange, "Waiting for Apple Intelligence refinement")
         case .refined:
             (.green, "Apple Intelligence refinement complete")
+        case .finalized, .aiDisabled:
+            nil
         case .unrefined, .failed:
             (.red, "Refinement unavailable or translation failed")
-        case .aiDisabled:
-            nil
         }
     }
 }

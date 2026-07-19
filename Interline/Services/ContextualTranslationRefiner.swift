@@ -11,15 +11,26 @@ nonisolated struct ContextualTranslationOutput {
     @Guide(description: "The final translation of the current source, written only in the required target language.")
     let currentTranslation: String
 
-    @Guide(description: "True only when the current source provides clear evidence that the immediately preceding translation is wrong or materially incomplete.")
+    @Guide(description: "The corrected current source in its original language, only when there is clear evidence of an ASR word, homophone, omission, or punctuation error. Otherwise nil. Never paraphrase.")
+    let correctedCurrentSource: String?
+
+    @Guide(description: "True only when correcting the immediately preceding source or translation materially improves accuracy or the passage's coherence.")
     let shouldRevisePrevious: Bool
+
+    @Guide(description: "When shouldRevisePrevious is true, the corrected PREVIOUS_SOURCE in its original language only if its ASR text has a clear error. Otherwise nil. Never copy or include CURRENT_SOURCE.")
+    let revisedPreviousSource: String?
 
     @Guide(description: "When shouldRevisePrevious is true, translate only PREVIOUS_SOURCE again. Never copy or include CURRENT_SOURCE. Otherwise nil.")
     let revisedPreviousTranslation: String?
 }
 
 nonisolated enum TranslationRefinementResult: Sendable {
-    case success(current: String, revisedPrevious: String?)
+    case success(
+        current: String,
+        correctedCurrentSource: String?,
+        revisedPrevious: String?,
+        correctedPreviousSource: String?
+    )
     case unavailable(String)
     case failed(String)
 }
@@ -31,7 +42,8 @@ actor ContextualTranslationRefiner {
         recentContext: [TranslationContextItem],
         sourceLanguage: LanguageOption,
         targetLanguage: LanguageOption,
-        glossary: String
+        glossary: String,
+        alternatives: [String]
     ) async -> TranslationRefinementResult {
         guard case .available = SystemLanguageModel.default.availability else {
             return .unavailable(String(localized: "The system language model is currently unavailable"))
@@ -40,11 +52,12 @@ actor ContextualTranslationRefiner {
         let instructions = """
         You are a context-aware translator and transcript repairer for live captions.
         The TARGET_LANGUAGE_BCP47 value is an immutable output constraint. Always write the final answer in that language, regardless of the language used by the source, context, glossary, user interface, or these instructions.
-        Translate CURRENT_SOURCE directly. No machine-translation draft of the current sentence is provided.
-        Speech recognition may contain a wrong homophone, missing word, bad segmentation, or punctuation error. When context makes the intended wording reasonably clear, translate the likely intended meaning instead of copying an obvious recognition mistake.
+        First understand CURRENT_SOURCE, surrounding source context, and the glossary independently. FAST_DRAFT is deliberately supplied last and is unreliable: it may be literal, omit context, contain wrong names, or be entirely wrong. Do not use it to infer facts, names, or intent, and do not retain wording merely because it appears there.
+        Speech recognition may contain a wrong homophone, missing word, bad segmentation, or punctuation error. When context, alternatives, or a confirmed glossary term makes the intended wording clear, correct the source text and translate the corrected meaning. Otherwise preserve the source wording rather than guessing.
+        Alternative recognitions are uncertain hypotheses, not facts. Consider one only when the surrounding context or a confirmed glossary term clearly supports it; otherwise translate CURRENT_SOURCE as written.
         You may restore an omitted subject, pronoun, connector, referent, or other context-supported information when needed to make the translated passage coherent and natural. Do not invent new facts, numbers, names, promises, or conclusions that the source and context cannot support.
         The previous and current sentences are distinct. currentTranslation must translate only CURRENT_SOURCE. revisedPreviousTranslation must translate only PREVIOUS_SOURCE and must never copy, include, summarize, or paraphrase CURRENT_SOURCE.
-        Revise the previous translation only when CURRENT_SOURCE provides clear evidence of a recognition mistake, missing referent, or materially wrong interpretation in PREVIOUS_TRANSLATION. Stylistic preference alone is not enough. In every other case set shouldRevisePrevious to false and revisedPreviousTranslation to nil.
+        You may revise PREVIOUS_SOURCE and its translation when this caption supplies clear evidence of an ASR error, missing referent, broken segmentation, or a materially incoherent connection. Never rewrite either source sentence for style alone or invent facts. In every other case set shouldRevisePrevious to false and both revised previous fields to nil.
         Return only the requested structured translations, without explanations, labels, notes, or quotation marks.
         """
         let limitedContext = Array(recentContext.suffix(5))
@@ -59,6 +72,11 @@ actor ContextualTranslationRefiner {
         let glossaryBlock = glossary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? "(none)"
             : glossary
+        let alternativesBlock = alternatives.isEmpty
+            ? "(none)"
+            : alternatives.prefix(3).enumerated().map { index, alternative in
+                "\(index + 1). \(alternative)"
+            }.joined(separator: "\n")
         let prompt = """
         SOURCE_LANGUAGE_BCP47: \(sourceLanguage.rawValue)
         TARGET_LANGUAGE_BCP47: \(targetLanguage.rawValue)
@@ -73,7 +91,13 @@ actor ContextualTranslationRefiner {
         GLOSSARY:
         \(glossaryBlock)
 
+        ALTERNATIVE_RECOGNITIONS:
+        \(alternativesBlock)
+
         CURRENT_SOURCE: \(source)
+
+        FAST_DRAFT (UNTRUSTED; consult only after independently interpreting the source):
+        \(fallbackDraft)
 
         Translate CURRENT_SOURCE into \(targetLanguage.modelLanguageName). Re-translate PREVIOUS_SOURCE only if the strict revision condition is met.
         """
@@ -95,24 +119,43 @@ actor ContextualTranslationRefiner {
             ) else {
                 return .failed(String(localized: "The refined text was not in the target language"))
             }
+            let correctedCurrentSource = Self.safeSourceCorrection(
+                response.content.correctedCurrentSource,
+                original: source
+            )
             let previousDraft = recentContext.last?.translation ?? ""
+            let previousSource = recentContext.last?.source ?? ""
             let revisedPrevious: String?
-            if response.content.shouldRevisePrevious,
-               let rawRevision = response.content.revisedPreviousTranslation {
-                let revision = Self.clean(rawRevision)
-                revisedPrevious = Self.isSafePreviousRevision(
-                    revision,
-                    currentTranslation: current,
-                    previousTranslation: previousDraft,
-                    otherTranslations: recentContext.dropLast().map(\.translation),
-                    targetLanguage: targetLanguage
+            let correctedPreviousSource: String?
+            if response.content.shouldRevisePrevious {
+                if let rawRevision = response.content.revisedPreviousTranslation {
+                    let revision = Self.clean(rawRevision)
+                    revisedPrevious = Self.isSafePreviousRevision(
+                        revision,
+                        currentTranslation: current,
+                        previousTranslation: previousDraft,
+                        otherTranslations: recentContext.dropLast().map(\.translation),
+                        targetLanguage: targetLanguage
+                    )
+                        ? revision
+                        : nil
+                } else {
+                    revisedPrevious = nil
+                }
+                correctedPreviousSource = Self.safeSourceCorrection(
+                    response.content.revisedPreviousSource,
+                    original: previousSource
                 )
-                    ? revision
-                    : nil
             } else {
                 revisedPrevious = nil
+                correctedPreviousSource = nil
             }
-            return .success(current: current, revisedPrevious: revisedPrevious)
+            return .success(
+                current: current,
+                correctedCurrentSource: correctedCurrentSource,
+                revisedPrevious: revisedPrevious,
+                correctedPreviousSource: correctedPreviousSource
+            )
         } catch {
             return .failed(error.localizedDescription)
         }
@@ -133,6 +176,22 @@ actor ContextualTranslationRefiner {
             result.removeLast()
         }
         return result
+    }
+
+    nonisolated private static func safeSourceCorrection(
+        _ proposed: String?,
+        original: String
+    ) -> String? {
+        guard let proposed else { return nil }
+        let cleaned = clean(proposed)
+        guard !cleaned.isEmpty,
+              cleaned != original,
+              !cleaned.contains(where: { $0.isNewline }),
+              cleaned.count >= max(1, original.count / 2),
+              cleaned.count <= max(12, original.count * 2) else {
+            return nil
+        }
+        return cleaned
     }
 
     /// Foundation Models can occasionally follow the language of its surrounding
@@ -191,11 +250,11 @@ actor ContextualTranslationRefiner {
         let otherNormalized = Set(otherTranslations.map(normalizedForComparison))
         guard !otherNormalized.contains(normalizedRevision) else { return false }
 
-        // Context may justify a correction, but a wholesale unrelated rewrite is
-        // more likely to be model drift. Short captions rely on the duplicate and
-        // language guards because edit-distance ratios are unstable for them.
+        // Allow a substantial rephrasing when it makes the preceding caption
+        // coherent with new evidence. The duplicate and language checks above
+        // still reject the common model-drift failures.
         if normalizedPrevious.count >= 5 {
-            guard similarity(normalizedPrevious, normalizedRevision) >= 0.55 else {
+            guard similarity(normalizedPrevious, normalizedRevision) >= 0.50 else {
                 return false
             }
         }

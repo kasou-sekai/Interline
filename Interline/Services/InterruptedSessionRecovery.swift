@@ -17,7 +17,7 @@ enum InterruptedSessionRecovery {
                     caption.translationState = .failed
                 case .draft, .refining:
                     caption.translationState = .unrefined
-                case .refined, .unrefined, .aiDisabled, .failed:
+                case .refined, .finalized, .unrefined, .aiDisabled, .failed:
                     break
                 }
             }

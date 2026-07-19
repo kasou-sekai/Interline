@@ -17,6 +17,8 @@ private struct TranslationJob {
     let captionID: UUID
     let source: String
     let isSourceStable: Bool
+    let recognitionQuality: RecognitionQuality
+    let confirmedTerms: [String]
 }
 
 private struct RefinementJob {
@@ -29,6 +31,93 @@ private struct RefinementJob {
     let sourceLanguage: LanguageOption
     let targetLanguage: LanguageOption
     let glossary: String
+    let alternatives: [String]
+    let contextCount: Int
+}
+
+/// The speech engine's metadata is deliberately kept out of persisted captions:
+/// it helps decide whether to spend extra local compute, but never replaces the
+/// source text a person sees or exports.
+private struct RecognitionQuality: Sendable {
+    let confidence: Double?
+    let alternatives: [String]
+
+    static let unknown = RecognitionQuality(confidence: nil, alternatives: [])
+
+    func isUncertain(below threshold: Double) -> Bool {
+        guard let confidence else { return !alternatives.isEmpty }
+        return confidence < threshold
+            || (confidence < min(0.92, threshold + 0.12) && !alternatives.isEmpty)
+    }
+}
+
+/// Learns only repeated, high-confidence names and acronyms in the current
+/// session. This is intentionally not a domain glossary: an incorrect one-off
+/// recognition can never become a term merely because it was capitalized.
+nonisolated struct SessionTermMemory: Sendable {
+    private var sightings: [String: Int] = [:]
+    private var spellings: [String: String] = [:]
+    private var confirmedKeys: Set<String> = []
+    private(set) var confirmedTerms: [String] = []
+
+    mutating func observe(text: String, confidence: Double?) -> Bool {
+        guard (confidence ?? 0) >= 0.85 else { return false }
+        var changed = false
+        for term in Self.candidates(in: text) {
+            let key = term.lowercased()
+            sightings[key, default: 0] += 1
+            spellings[key] = spellings[key] ?? term
+            guard sightings[key, default: 0] >= 2,
+                  confirmedKeys.insert(key).inserted,
+                  let spelling = spellings[key] else {
+                continue
+            }
+            confirmedTerms.append(spelling)
+            changed = true
+            if confirmedTerms.count > 24 {
+                let removed = confirmedTerms.removeFirst()
+                confirmedKeys.remove(removed.lowercased())
+            }
+        }
+        return changed
+    }
+
+    nonisolated static func candidates(in text: String) -> [String] {
+        let stopWords: Set<String> = [
+            "a", "an", "and", "but", "for", "from", "he", "i", "if", "in", "it",
+            "of", "on", "or", "she", "that", "the", "they", "this", "to", "we", "you"
+        ]
+        let words = text.split { !$0.isLetter && !$0.isNumber && $0 != "'" }.map(String.init)
+        var result: [String] = []
+        var titleRun: [String] = []
+
+        func flushTitleRun() {
+            if titleRun.count >= 2 {
+                result.append(titleRun.joined(separator: " "))
+            }
+            titleRun.removeAll(keepingCapacity: true)
+        }
+
+        for word in words {
+            let lower = word.lowercased()
+            let isAcronym = word.count >= 2 && word.allSatisfy { $0.isUppercase || $0.isNumber }
+            let isTitleCase = word.first?.isUppercase == true
+                && word.dropFirst().contains(where: { $0.isLowercase })
+                && !stopWords.contains(lower)
+            let isCamelCase = word.dropFirst().contains(where: { $0.isUppercase })
+
+            if isTitleCase {
+                titleRun.append(word)
+            } else {
+                flushTitleRun()
+            }
+            if isAcronym || isCamelCase {
+                result.append(word)
+            }
+        }
+        flushTitleRun()
+        return Array(Set(result)).sorted()
+    }
 }
 
 @MainActor
@@ -43,7 +132,7 @@ final class LiveSessionController {
     var notice: String?
     var errorMessage: String?
     var archivedCaptionCount = 0
-    private(set) var aiRefinementEnabled = true
+    private(set) var aiRefinementPolicy = AIRefinementPolicy(level: 75)
 
     private let transcription = AudioTranscriptionService()
     private let refiner = ContextualTranslationRefiner()
@@ -67,6 +156,10 @@ final class LiveSessionController {
     private let maximumTranslationBacklog = 200
     private let maximumRefinementBacklog = 12
     private var abandonedSessionIDs: Set<UUID> = []
+    private var recognitionQualityByCaption: [UUID: RecognitionQuality] = [:]
+    private var sessionTerms = SessionTermMemory()
+    private var stableCaptionsSinceRefinement = 0
+    private var wordsSinceRefinement = 0
 
     init() {
         transcription.onUpdate = { [weak self] update in
@@ -88,10 +181,14 @@ final class LiveSessionController {
         state != .idle
     }
 
-    func configureAIRefinement(enabled: Bool) {
-        guard aiRefinementEnabled != enabled else { return }
-        aiRefinementEnabled = enabled
-        guard !enabled else { return }
+    func configureAIRefinement(level: Int) {
+        let policy = AIRefinementPolicy(level: level)
+        guard aiRefinementPolicy != policy else { return }
+        let wasEnabled = aiRefinementPolicy.isEnabled
+        aiRefinementPolicy = policy
+        stableCaptionsSinceRefinement = 0
+        wordsSinceRefinement = 0
+        guard wasEnabled, !policy.isEnabled else { return }
 
         let pendingIDs = Set(refinementQueue.map(\.captionID))
         refinementQueue.removeAll(keepingCapacity: true)
@@ -183,6 +280,10 @@ final class LiveSessionController {
         translationQueue.removeAll { !$0.isSourceStable }
         archivedCaptionCount = 0
         savedCaptions.removeAll(keepingCapacity: true)
+        recognitionQualityByCaption.removeAll(keepingCapacity: true)
+        sessionTerms = SessionTermMemory()
+        stableCaptionsSinceRefinement = 0
+        wordsSinceRefinement = 0
 
         let title = "\(sourceLanguage.shortName) → \(targetLanguage.shortName) · \(AppFormatters.sessionDate.string(from: .now))"
         let record = SessionRecord(
@@ -312,6 +413,22 @@ final class LiveSessionController {
             .filter { !$0.isEmpty }
     }
 
+    private func effectiveGlossary(with confirmedTerms: [String]) -> String {
+        let terms = glossaryTerms + confirmedTerms
+        return Array(NSOrderedSet(array: terms)).compactMap { $0 as? String }.joined(separator: "\n")
+    }
+
+    private var isThermallySafeForRefinement: Bool {
+        switch ProcessInfo.processInfo.thermalState {
+        case .serious, .critical:
+            false
+        case .nominal, .fair:
+            true
+        @unknown default:
+            false
+        }
+    }
+
     private func receive(_ update: TranscriptionUpdate) {
         if update.isFinal, recentFinalSegmentKeys.contains(update.segmentKey) {
             return
@@ -350,6 +467,11 @@ final class LiveSessionController {
             trimLiveWindowIfNeeded()
         }
 
+        recognitionQualityByCaption[captionID] = RecognitionQuality(
+            confidence: update.confidence,
+            alternatives: update.alternatives
+        )
+
         guard update.isFinal else {
             provisionalCaptionID = captionID
             scheduleProvisionalTranslation(for: captionID)
@@ -363,6 +485,9 @@ final class LiveSessionController {
         recentFinalSegmentKeys.append(update.segmentKey)
         if recentFinalSegmentKeys.count > 256 {
             recentFinalSegmentKeys.removeFirst(recentFinalSegmentKeys.count - 256)
+        }
+        if sessionTerms.observe(text: update.text, confidence: update.confidence) {
+            transcription.updateContextualStrings(glossaryTerms + sessionTerms.confirmedTerms)
         }
         persistStableCaption(id: captionID)
     }
@@ -421,7 +546,9 @@ final class LiveSessionController {
             sessionID: sessionID,
             captionID: id,
             source: live.sourceText,
-            isSourceStable: isSourceStable
+            isSourceStable: isSourceStable,
+            recognitionQuality: recognitionQualityByCaption[id] ?? .unknown,
+            confirmedTerms: sessionTerms.confirmedTerms
         )
         if isSourceStable {
             let stableBacklog = translationQueue.lazy.filter(\.isSourceStable).count
@@ -463,12 +590,20 @@ final class LiveSessionController {
             updateCaption(id: job.captionID, translation: response.targetText, state: .draft)
             guard job.isSourceStable else { return true }
 
-            guard aiRefinementEnabled else {
+            guard aiRefinementPolicy.isEnabled else {
                 updateCaption(
                     id: job.captionID,
                     translation: response.targetText,
                     state: .aiDisabled
                 )
+                return true
+            }
+            guard isThermallySafeForRefinement else {
+                updateCaption(id: job.captionID, translation: response.targetText, state: .unrefined)
+                return true
+            }
+            guard shouldRefine(job) else {
+                updateCaption(id: job.captionID, translation: response.targetText, state: .finalized)
                 return true
             }
             if refinementQueue.count < maximumRefinementBacklog {
@@ -481,7 +616,9 @@ final class LiveSessionController {
                         previousCaptionID: previousCaptionID(before: job.captionID),
                         sourceLanguage: sourceLanguage,
                         targetLanguage: targetLanguage,
-                        glossary: glossary
+                        glossary: effectiveGlossary(with: job.confirmedTerms),
+                        alternatives: job.recognitionQuality.alternatives,
+                        contextCount: aiRefinementPolicy.contextCount
                     )
                 )
                 updateCaption(
@@ -529,21 +666,29 @@ final class LiveSessionController {
         defer { isRefining = false }
         while !refinementQueue.isEmpty {
             let job = refinementQueue.removeFirst()
+            guard isThermallySafeForRefinement else {
+                updateCaption(id: job.captionID, translation: job.fallbackDraft, state: .unrefined)
+                continue
+            }
             activeRefinementJob = job
-            let recentContext = translationContext(before: job.captionID)
+            let recentContext = translationContext(
+                before: job.captionID,
+                maximumCount: job.contextCount
+            )
             let result = await refiner.refine(
                 source: job.source,
                 fallbackDraft: job.fallbackDraft,
                 recentContext: recentContext,
                 sourceLanguage: job.sourceLanguage,
                 targetLanguage: job.targetLanguage,
-                glossary: job.glossary
+                glossary: job.glossary,
+                alternatives: job.alternatives
             )
             let wasAbandoned = abandonedSessionIDs.contains(job.sessionID)
             activeRefinementJob = nil
             releaseAbandonedSessionIfSafe(job.sessionID)
             guard !wasAbandoned else { continue }
-            guard aiRefinementEnabled else {
+            guard aiRefinementPolicy.isEnabled else {
                 updateCaption(
                     id: job.captionID,
                     translation: job.fallbackDraft,
@@ -552,15 +697,27 @@ final class LiveSessionController {
                 continue
             }
             switch result {
-            case .success(let current, let revisedPrevious):
+            case .success(
+                let current,
+                let correctedCurrentSource,
+                let revisedPrevious,
+                let correctedPreviousSource
+            ):
+                if let correctedCurrentSource {
+                    updateCaptionSource(id: job.captionID, source: correctedCurrentSource)
+                }
                 updateCaption(id: job.captionID, translation: current, state: .refined)
-                if let previousCaptionID = job.previousCaptionID,
-                   let revisedPrevious {
-                    updateCaption(
-                        id: previousCaptionID,
-                        translation: revisedPrevious,
-                        state: .refined
-                    )
+                if let previousCaptionID = job.previousCaptionID {
+                    if let correctedPreviousSource {
+                        updateCaptionSource(id: previousCaptionID, source: correctedPreviousSource)
+                    }
+                    if let revisedPrevious {
+                        updateCaption(
+                            id: previousCaptionID,
+                            translation: revisedPrevious,
+                            state: .refined
+                        )
+                    }
                 }
             case .unavailable(let reason), .failed(let reason):
                 updateCaption(
@@ -595,8 +752,23 @@ final class LiveSessionController {
             } catch {
                 notice = String(localized: "Unable to save a translation: \(error.localizedDescription)")
             }
-            if state == .refined || state == .unrefined || state == .aiDisabled || state == .failed {
+            if state == .refined || state == .finalized || state == .unrefined || state == .aiDisabled || state == .failed {
                 savedCaptions.removeValue(forKey: id)
+            }
+        }
+    }
+
+    private func updateCaptionSource(id: UUID, source: String) {
+        if let index = captions.firstIndex(where: { $0.id == id }) {
+            captions[index].sourceText = source
+        }
+        if let saved = savedCaptions[id]
+            ?? sessionRecord?.captions.first(where: { $0.id == id }) {
+            saved.sourceText = source
+            do {
+                try modelContext?.save()
+            } catch {
+                notice = String(localized: "Unable to save a caption: \(error.localizedDescription)")
             }
         }
     }
@@ -611,20 +783,46 @@ final class LiveSessionController {
             .id
     }
 
-    private func translationContext(before id: UUID) -> [TranslationContextItem] {
+    private func translationContext(before id: UUID, maximumCount: Int) -> [TranslationContextItem] {
         guard let currentOrder = captions.first(where: { $0.id == id })?.orderIndex else {
             return []
         }
         return captions
             .filter { $0.isSourceStable && $0.orderIndex < currentOrder }
             .sorted { $0.orderIndex < $1.orderIndex }
-            .suffix(5)
+            .suffix(maximumCount)
             .map {
                 TranslationContextItem(
                     source: $0.sourceText,
                     translation: $0.translatedText
                 )
             }
+    }
+
+    private func shouldRefine(_ job: TranslationJob) -> Bool {
+        switch aiRefinementPolicy.kind {
+        case .off:
+            return false
+        case .lowConfidence(let threshold):
+            return job.recognitionQuality.isUncertain(below: threshold)
+        case .periodic(let sentenceInterval, let wordInterval):
+            stableCaptionsSinceRefinement += 1
+            wordsSinceRefinement += estimatedWordCount(in: job.source)
+            guard stableCaptionsSinceRefinement >= sentenceInterval
+                    || wordsSinceRefinement >= wordInterval else {
+                return false
+            }
+            stableCaptionsSinceRefinement = 0
+            wordsSinceRefinement = 0
+            return true
+        case .everySentence:
+            return true
+        }
+    }
+
+    private func estimatedWordCount(in text: String) -> Int {
+        let words = text.split(whereSeparator: \.isWhitespace).count
+        return max(1, words)
     }
 
     private func handleTranscriptionFailure(_ message: String) async {

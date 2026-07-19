@@ -6,6 +6,9 @@ nonisolated enum TranslationState: String, Codable, Sendable {
     case draft
     case refining
     case refined
+    /// A high-confidence translation was completed without spending additional
+    /// local language-model compute on a speculative rewrite.
+    case finalized
     case unrefined
     case aiDisabled
     case failed

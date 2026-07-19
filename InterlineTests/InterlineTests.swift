@@ -11,7 +11,10 @@ struct InterlineTests {
 
         #expect(segmenter.appendFinalPhrase("Okay,", timestamp: 0, endTimestamp: 0.4).isEmpty)
         #expect(segmenter.appendFinalPhrase("so today we are", timestamp: 0.45, endTimestamp: 0.8).isEmpty)
-        let updates = segmenter.appendFinalPhrase("going to finish.", timestamp: 0.82, endTimestamp: 1.3)
+        var updates = segmenter.appendFinalPhrase("going to finish.", timestamp: 0.82, endTimestamp: 1.3)
+        if let update = segmenter.flushTerminalIfNeeded() {
+            updates.append(update)
+        }
 
         #expect(updates.map(\.text) == ["Okay, so today we are going to finish."])
         #expect(updates.first?.isFinal == true)
@@ -32,12 +35,15 @@ struct InterlineTests {
     func testStableCaptionSegmenterSplitsMultipleSentencesWithinOneRecognitionResult() {
         var segmenter = StableCaptionSegmenter()
 
-        let updates = segmenter.appendFinalPhrase(
+        var updates = segmenter.appendFinalPhrase(
             "Functional programming values purity. And it avoids hidden state.",
             timestamp: 0,
             endTimestamp: 3
         )
 
+        if let update = segmenter.flushTerminalIfNeeded() {
+            updates.append(update)
+        }
         #expect(updates.map(\.text) == [
             "Functional programming values purity.",
             "And it avoids hidden state."
@@ -55,15 +61,111 @@ struct InterlineTests {
                 endTimestamp: 2
             ).isEmpty
         )
-        let updates = segmenter.appendFinalPhrase(
+        #expect(segmenter.appendFinalPhrase(
             "year that equal means equal, right?",
             timestamp: 2.1,
             endTimestamp: 3.5
-        )
+        ).isEmpty)
 
-        #expect(updates.map(\.text) == [
-            "I kept reminding you at the beginning of the year that equal means equal, right?"
-        ])
+        #expect(segmenter.flushTerminalIfNeeded()?.text
+            == "I kept reminding you at the beginning of the year that equal means equal, right?")
+    }
+
+    @Test
+    func testStableCaptionSegmenterWaitsBeforeFinalizingAShortPunctuatedFragment() {
+        var segmenter = StableCaptionSegmenter()
+
+        #expect(
+            segmenter.appendFinalPhrase(
+                "The question.",
+                timestamp: 0,
+                endTimestamp: 0.3
+            ).isEmpty
+        )
+        #expect(segmenter.hasTerminalAwaitingConfirmation)
+        #expect(segmenter.appendFinalPhrase(
+            "I ask every client is important.",
+            timestamp: 0.35,
+            endTimestamp: 1.4
+        ).isEmpty)
+        #expect(segmenter.flushTerminalIfNeeded()?.text == "The question I ask every client is important.")
+    }
+
+    @Test
+    func testStableCaptionSegmenterPreservesRecognitionQualityMetadata() {
+        var segmenter = StableCaptionSegmenter()
+
+        _ = segmenter.appendFinalPhrase(
+            "This sentence has enough words.",
+            timestamp: 0,
+            endTimestamp: 1,
+            confidence: 0.42,
+            alternatives: ["This sentence has a few words."]
+        )
+        let update = segmenter.flushTerminalIfNeeded()
+
+        #expect(update?.confidence == 0.42)
+        #expect(update?.alternatives == ["This sentence has a few words."])
+    }
+
+    @Test
+    func testStableCaptionSegmenterMergesLowercaseContinuationAfterFalsePeriod() {
+        var segmenter = StableCaptionSegmenter()
+
+        #expect(segmenter.appendFinalPhrase(
+            "They can now offload the data.",
+            timestamp: 0,
+            endTimestamp: 3
+        ).isEmpty)
+        #expect(segmenter.appendFinalPhrase(
+            "analysis to the chatbot.",
+            timestamp: 3.1,
+            endTimestamp: 5
+        ).isEmpty)
+
+        #expect(segmenter.flushTerminalIfNeeded()?.text == "They can now offload the data analysis to the chatbot.")
+    }
+
+    @Test
+    func testStableCaptionSegmenterAllowsAFullSentenceUpToConfiguredLimit() {
+        var segmenter = StableCaptionSegmenter()
+        let longClause = Array(repeating: "word", count: 74).joined(separator: " ")
+
+        #expect(segmenter.appendFinalPhrase(longClause, timestamp: 0, endTimestamp: 19.5).isEmpty)
+        #expect(segmenter.appendFinalPhrase("ends.", timestamp: 19.6, endTimestamp: 20).map(\.text)
+            == ["\(longClause) ends."])
+    }
+
+    @Test
+    func testAIRefinementPolicyMapsContinuousSliderToFrequencyAndContext() {
+        guard case .off = AIRefinementPolicy(level: 0).kind else {
+            Issue.record("Zero must disable AI refinement")
+            return
+        }
+        guard case .lowConfidence = AIRefinementPolicy(level: 15).kind else {
+            Issue.record("Low slider values should refine only uncertain captions")
+            return
+        }
+        guard case .periodic(let sentenceInterval, let wordInterval) = AIRefinementPolicy(level: 45).kind else {
+            Issue.record("Middle slider values should use periodic refinement")
+            return
+        }
+        #expect(sentenceInterval >= 2 && sentenceInterval <= 7)
+        #expect(wordInterval >= 30 && wordInterval <= 72)
+        #expect(AIRefinementPolicy(level: 70).contextCount == 2)
+        #expect(AIRefinementPolicy(level: 100).contextCount == 8)
+    }
+
+    @Test
+    func testSessionTermMemoryConfirmsOnlyRepeatedHighConfidenceTerms() {
+        var memory = SessionTermMemory()
+
+        _ = memory.observe(text: "Alice Johnson joined the BBC programme.", confidence: 0.96)
+        #expect(memory.confirmedTerms.isEmpty)
+        _ = memory.observe(text: "Alice Johnson returned to the BBC programme.", confidence: 0.94)
+
+        #expect(memory.confirmedTerms.contains("Alice Johnson"))
+        #expect(memory.confirmedTerms.contains("BBC"))
     }
 
     @Test

@@ -9,7 +9,7 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @AppStorage("captionFontScale") private var fontScale = 0.8
-    @AppStorage("appleIntelligenceTranslationEnabled") private var aiTranslationEnabled = true
+    @AppStorage("aiRefinementIntensity") private var aiRefinementIntensity = 75
     @AppStorage("keepScreenAwake") private var keepScreenAwake = true
     @AppStorage("showTranslationStatusIndicator") private var showStatusIndicator = true
     @AppStorage("showTranslationErrorNotifications") private var showErrorNotifications = true
@@ -54,15 +54,31 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    Toggle(isOn: $aiTranslationEnabled) {
-                        Label("Context refinement", systemImage: "apple.intelligence")
+                    VStack(alignment: .leading, spacing: 12) {
+                        LabeledContent("AI refinement") {
+                            Text("\(aiRefinementIntensity)%")
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                        Slider(
+                            value: aiIntensityBinding,
+                            in: 0...100,
+                            step: 1,
+                            onEditingChanged: { isEditing in
+                                if !isEditing {
+                                    applyAIRefinementIntensity()
+                                }
+                            }
+                        )
+                        .accessibilityLabel("AI refinement")
+                        Text(aiPolicySummary)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
                     }
                 } header: {
                     Text("Apple Intelligence")
                 } footer: {
-                    Text(aiTranslationEnabled
-                         ? "Completed sentences are refined on device using recent context."
-                         : "Only the system translation will be shown.")
+                    Text("The slider balances translation quality, context, and on-device heat.")
                 }
 
                 Section {
@@ -128,7 +144,13 @@ struct SettingsView: View {
                     Button("Done") { dismiss() }
                 }
             }
-            .onAppear { fontScale = min(max(fontScale, 0.55), 1.4) }
+            .onAppear {
+                fontScale = min(max(fontScale, 0.55), 1.4)
+                applyAIRefinementIntensity()
+            }
+            .onDisappear {
+                applyAIRefinementIntensity()
+            }
             .confirmationDialog("Clear all local conversations?", isPresented: $confirmClear) {
                 Button("Clear permanently", role: .destructive, action: clearAll)
                 Button("Cancel", role: .cancel) {}
@@ -148,6 +170,30 @@ struct SettingsView: View {
             get: { clearMessage != nil },
             set: { if !$0 { clearMessage = nil } }
         )
+    }
+
+    private var aiIntensityBinding: Binding<Double> {
+        Binding(
+            get: { Double(aiRefinementIntensity) },
+            set: { aiRefinementIntensity = Int($0.rounded()) }
+        )
+    }
+
+    private func applyAIRefinementIntensity() {
+        liveController.configureAIRefinement(level: aiRefinementIntensity)
+    }
+
+    private var aiPolicySummary: String {
+        switch AIRefinementPolicy(level: aiRefinementIntensity).kind {
+        case .off:
+            String(localized: "Only the system translation will be shown.")
+        case .lowConfidence:
+            String(localized: "Only low-confidence captions are refined.")
+        case .periodic(let sentences, let words):
+            String(localized: "Refine every \(sentences) sentences or \(words) words.")
+        case .everySentence(let contextCount):
+            String(localized: "Refine every sentence with \(contextCount) recent captions.")
+        }
     }
 
     private func clearAll() {
