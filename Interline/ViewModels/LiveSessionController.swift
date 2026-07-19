@@ -21,18 +21,22 @@ private struct TranslationJob {
     let confirmedTerms: [String]
 }
 
-private struct RefinementJob {
-    let sessionID: UUID
+private struct RefinementCaptionJob {
     let captionID: UUID
     let source: String
     /// Kept locally only as a safe fallback; never included in the AI prompt.
     let fallbackDraft: String
-    let previousCaptionID: UUID?
+    let alternatives: [String]
+}
+
+private struct RefinementJob {
+    let sessionID: UUID
+    let captions: [RefinementCaptionJob]
     let sourceLanguage: LanguageOption
     let targetLanguage: LanguageOption
     let glossary: String
-    let alternatives: [String]
     let contextCount: Int
+    let isPeriodicBatch: Bool
 }
 
 /// The speech engine's metadata is deliberately kept out of persisted captions:
@@ -160,6 +164,7 @@ final class LiveSessionController {
     private var sessionTerms = SessionTermMemory()
     private var stableCaptionsSinceRefinement = 0
     private var wordsSinceRefinement = 0
+    private var pendingPeriodicCaptionIDs: [UUID] = []
 
     init() {
         transcription.onUpdate = { [weak self] update in
@@ -188,9 +193,10 @@ final class LiveSessionController {
         aiRefinementPolicy = policy
         stableCaptionsSinceRefinement = 0
         wordsSinceRefinement = 0
+        pendingPeriodicCaptionIDs.removeAll(keepingCapacity: true)
         guard wasEnabled, !policy.isEnabled else { return }
 
-        let pendingIDs = Set(refinementQueue.map(\.captionID))
+        let pendingIDs = Set(refinementQueue.flatMap { $0.captions.map(\.captionID) })
         refinementQueue.removeAll(keepingCapacity: true)
         for id in pendingIDs {
             markAIRefinementDisabled(for: id)
@@ -284,6 +290,7 @@ final class LiveSessionController {
         sessionTerms = SessionTermMemory()
         stableCaptionsSinceRefinement = 0
         wordsSinceRefinement = 0
+        pendingPeriodicCaptionIDs.removeAll(keepingCapacity: true)
 
         let title = "\(sourceLanguage.shortName) → \(targetLanguage.shortName) · \(AppFormatters.sessionDate.string(from: .now))"
         let record = SessionRecord(
@@ -602,38 +609,24 @@ final class LiveSessionController {
                 updateCaption(id: job.captionID, translation: response.targetText, state: .unrefined)
                 return true
             }
-            guard shouldRefine(job) else {
-                updateCaption(id: job.captionID, translation: response.targetText, state: .finalized)
-                return true
-            }
-            if refinementQueue.count < maximumRefinementBacklog {
-                refinementQueue.append(
-                    RefinementJob(
-                        sessionID: job.sessionID,
-                        captionID: job.captionID,
-                        source: job.source,
-                        fallbackDraft: response.targetText,
-                        previousCaptionID: previousCaptionID(before: job.captionID),
-                        sourceLanguage: sourceLanguage,
-                        targetLanguage: targetLanguage,
-                        glossary: effectiveGlossary(with: job.confirmedTerms),
-                        alternatives: job.recognitionQuality.alternatives,
-                        contextCount: aiRefinementPolicy.contextCount
-                    )
+            if aiRefinementPolicy.batchesCompletedIntervals {
+                pendingPeriodicCaptionIDs.append(job.captionID)
+                guard shouldRefine(job) else {
+                    updateCaption(id: job.captionID, translation: response.targetText, state: .finalized)
+                    return true
+                }
+                enqueuePeriodicBatch(
+                    sessionID: job.sessionID,
+                    glossary: effectiveGlossary(with: job.confirmedTerms)
                 )
-                updateCaption(
-                    id: job.captionID,
-                    translation: response.targetText,
-                    state: .refining
+            } else if shouldRefine(job) {
+                enqueueSingleRefinement(
+                    for: job,
+                    fallbackDraft: response.targetText,
+                    glossary: effectiveGlossary(with: job.confirmedTerms)
                 )
-                drainRefinementQueueIfNeeded()
             } else {
-                updateCaption(
-                    id: job.captionID,
-                    translation: response.targetText,
-                    state: .unrefined
-                )
-                notice = String(localized: "Refinement is busy. Some draft translations were retained.")
+                updateCaption(id: job.captionID, translation: response.targetText, state: .finalized)
             }
             return true
         } catch {
@@ -654,6 +647,79 @@ final class LiveSessionController {
         }
     }
 
+    private func enqueueSingleRefinement(
+        for job: TranslationJob,
+        fallbackDraft: String,
+        glossary: String
+    ) {
+        guard refinementQueue.count < maximumRefinementBacklog else {
+            updateCaption(id: job.captionID, translation: fallbackDraft, state: .unrefined)
+            notice = String(localized: "Refinement is busy. Some draft translations were retained.")
+            return
+        }
+        refinementQueue.append(
+            RefinementJob(
+                sessionID: job.sessionID,
+                captions: [
+                    RefinementCaptionJob(
+                        captionID: job.captionID,
+                        source: job.source,
+                        fallbackDraft: fallbackDraft,
+                        alternatives: job.recognitionQuality.alternatives
+                    )
+                ],
+                sourceLanguage: sourceLanguage,
+                targetLanguage: targetLanguage,
+                glossary: glossary,
+                contextCount: aiRefinementPolicy.contextCount,
+                isPeriodicBatch: false
+            )
+        )
+        updateCaption(id: job.captionID, translation: fallbackDraft, state: .refining)
+        drainRefinementQueueIfNeeded()
+    }
+
+    private func enqueuePeriodicBatch(sessionID: UUID, glossary: String) {
+        let ids = pendingPeriodicCaptionIDs
+        pendingPeriodicCaptionIDs.removeAll(keepingCapacity: true)
+        let jobs = ids.compactMap { id -> RefinementCaptionJob? in
+            guard let caption = captions.first(where: { $0.id == id }),
+                  caption.isSourceStable,
+                  !caption.translatedText.isEmpty else {
+                return nil
+            }
+            return RefinementCaptionJob(
+                captionID: id,
+                source: caption.sourceText,
+                fallbackDraft: caption.translatedText,
+                alternatives: recognitionQualityByCaption[id]?.alternatives ?? []
+            )
+        }
+        guard !jobs.isEmpty else { return }
+        guard refinementQueue.count < maximumRefinementBacklog else {
+            for job in jobs {
+                updateCaption(id: job.captionID, translation: job.fallbackDraft, state: .unrefined)
+            }
+            notice = String(localized: "Refinement is busy. Some draft translations were retained.")
+            return
+        }
+        refinementQueue.append(
+            RefinementJob(
+                sessionID: sessionID,
+                captions: jobs,
+                sourceLanguage: sourceLanguage,
+                targetLanguage: targetLanguage,
+                glossary: glossary,
+                contextCount: aiRefinementPolicy.contextCount,
+                isPeriodicBatch: true
+            )
+        )
+        for job in jobs {
+            updateCaption(id: job.captionID, translation: job.fallbackDraft, state: .refining)
+        }
+        drainRefinementQueueIfNeeded()
+    }
+
     private func drainRefinementQueueIfNeeded() {
         guard !isRefining, !refinementQueue.isEmpty else { return }
         isRefining = true
@@ -667,33 +733,69 @@ final class LiveSessionController {
         while !refinementQueue.isEmpty {
             let job = refinementQueue.removeFirst()
             guard isThermallySafeForRefinement else {
-                updateCaption(id: job.captionID, translation: job.fallbackDraft, state: .unrefined)
+                retainDrafts(for: job, state: .unrefined)
                 continue
             }
             activeRefinementJob = job
-            let recentContext = translationContext(
-                before: job.captionID,
-                maximumCount: job.contextCount
-            )
-            let result = await refiner.refine(
-                source: job.source,
-                fallbackDraft: job.fallbackDraft,
-                recentContext: recentContext,
-                sourceLanguage: job.sourceLanguage,
-                targetLanguage: job.targetLanguage,
-                glossary: job.glossary,
-                alternatives: job.alternatives
-            )
+            let result: TranslationRefinementResult?
+            let batchResult: TranslationBatchRefinementResult?
+            if job.isPeriodicBatch {
+                let firstID = job.captions.first?.captionID
+                let precedingContext = firstID.map {
+                    translationContext(before: $0, maximumCount: job.contextCount)
+                } ?? []
+                batchResult = await refiner.refineBatch(
+                    items: job.captions.enumerated().map { index, caption in
+                        TranslationBatchItem(
+                            position: index + 1,
+                            source: caption.source,
+                            fallbackDraft: caption.fallbackDraft,
+                            alternatives: caption.alternatives,
+                            recognitionConfidence: recognitionQualityByCaption[caption.captionID]?.confidence,
+                            intervalSincePrevious: captionInterval(for: caption.captionID)
+                        )
+                    },
+                    precedingContext: precedingContext,
+                    sourceLanguage: job.sourceLanguage,
+                    targetLanguage: job.targetLanguage,
+                    glossary: job.glossary
+                )
+                result = nil
+            } else if let caption = job.captions.first {
+                let recentContext = translationContext(
+                    before: caption.captionID,
+                    maximumCount: job.contextCount
+                )
+                result = await refiner.refine(
+                    source: caption.source,
+                    fallbackDraft: caption.fallbackDraft,
+                    recentContext: recentContext,
+                    sourceLanguage: job.sourceLanguage,
+                    targetLanguage: job.targetLanguage,
+                    glossary: job.glossary,
+                    alternatives: caption.alternatives,
+                    recognitionConfidence: recognitionQualityByCaption[caption.captionID]?.confidence,
+                    intervalSincePrevious: captionInterval(for: caption.captionID)
+                )
+                batchResult = nil
+            } else {
+                result = nil
+                batchResult = .failed(String(localized: "The refinement batch was empty"))
+            }
             let wasAbandoned = abandonedSessionIDs.contains(job.sessionID)
             activeRefinementJob = nil
             releaseAbandonedSessionIfSafe(job.sessionID)
             guard !wasAbandoned else { continue }
             guard aiRefinementPolicy.isEnabled else {
-                updateCaption(
-                    id: job.captionID,
-                    translation: job.fallbackDraft,
-                    state: .aiDisabled
-                )
+                retainDrafts(for: job, state: .aiDisabled)
+                continue
+            }
+            if let batchResult {
+                apply(batchResult, to: job)
+                continue
+            }
+            guard let result, let caption = job.captions.first else {
+                retainDrafts(for: job, state: .unrefined)
                 continue
             }
             switch result {
@@ -704,10 +806,10 @@ final class LiveSessionController {
                 let correctedPreviousSource
             ):
                 if let correctedCurrentSource {
-                    updateCaptionSource(id: job.captionID, source: correctedCurrentSource)
+                    updateCaptionSource(id: caption.captionID, source: correctedCurrentSource)
                 }
-                updateCaption(id: job.captionID, translation: current, state: .refined)
-                if let previousCaptionID = job.previousCaptionID {
+                updateCaption(id: caption.captionID, translation: current, state: .refined)
+                if let previousCaptionID = previousCaptionID(before: caption.captionID) {
                     if let correctedPreviousSource {
                         updateCaptionSource(id: previousCaptionID, source: correctedPreviousSource)
                     }
@@ -720,13 +822,34 @@ final class LiveSessionController {
                     }
                 }
             case .unavailable(let reason), .failed(let reason):
-                updateCaption(
-                    id: job.captionID,
-                    translation: job.fallbackDraft,
-                    state: .unrefined
-                )
+                retainDrafts(for: job, state: .unrefined)
                 notice = String(localized: "Apple Intelligence could not finish refinement: \(reason)")
             }
+        }
+    }
+
+    private func apply(_ result: TranslationBatchRefinementResult, to job: RefinementJob) {
+        switch result {
+        case .success(let refined):
+            let captionByPosition = Dictionary(
+                uniqueKeysWithValues: job.captions.enumerated().map { ($0.offset + 1, $0.element) }
+            )
+            for item in refined {
+                guard let caption = captionByPosition[item.position] else { continue }
+                if let correctedSource = item.correctedSource {
+                    updateCaptionSource(id: caption.captionID, source: correctedSource)
+                }
+                updateCaption(id: caption.captionID, translation: item.translation, state: .refined)
+            }
+        case .unavailable(let reason), .failed(let reason):
+            retainDrafts(for: job, state: .unrefined)
+            notice = String(localized: "Apple Intelligence could not finish refinement: \(reason)")
+        }
+    }
+
+    private func retainDrafts(for job: RefinementJob, state: TranslationState) {
+        for caption in job.captions {
+            updateCaption(id: caption.captionID, translation: caption.fallbackDraft, state: state)
         }
     }
 
@@ -787,16 +910,28 @@ final class LiveSessionController {
         guard let currentOrder = captions.first(where: { $0.id == id })?.orderIndex else {
             return []
         }
-        return captions
+        let priorCaptions = captions
             .filter { $0.isSourceStable && $0.orderIndex < currentOrder }
             .sorted { $0.orderIndex < $1.orderIndex }
             .suffix(maximumCount)
-            .map {
+        return priorCaptions.enumerated().map { index, caption in
+            let priorTimestamp = index > 0 ? priorCaptions[priorCaptions.index(before: index)].timestamp : nil
+            return
                 TranslationContextItem(
-                    source: $0.sourceText,
-                    translation: $0.translatedText
+                    source: caption.sourceText,
+                    translation: caption.translatedText,
+                    intervalSincePrevious: priorTimestamp.map { max(0, caption.timestamp - $0) },
+                    recognitionConfidence: recognitionQualityByCaption[caption.id]?.confidence
                 )
-            }
+        }
+    }
+
+    private func captionInterval(for id: UUID) -> TimeInterval? {
+        guard let current = captions.first(where: { $0.id == id }) else { return nil }
+        let previous = captions
+            .filter { $0.isSourceStable && $0.orderIndex < current.orderIndex }
+            .max { $0.orderIndex < $1.orderIndex }
+        return previous.map { max(0, current.timestamp - $0.timestamp) }
     }
 
     private func shouldRefine(_ job: TranslationJob) -> Bool {
@@ -847,6 +982,28 @@ final class LiveSessionController {
             } catch {
                 abandonPendingWork(for: sessionID)
                 return false
+            }
+        }
+        // Ending a conversation is also a periodic checkpoint: send the final
+        // incomplete interval as one batch instead of leaving its drafts
+        // permanently outside the selected periodic AI policy.
+        if aiRefinementPolicy.batchesCompletedIntervals,
+           !pendingPeriodicCaptionIDs.isEmpty {
+            enqueuePeriodicBatch(
+                sessionID: sessionID,
+                glossary: effectiveGlossary(with: sessionTerms.confirmedTerms)
+            )
+            while hasPendingWork(for: sessionID) {
+                guard Date.now < deadline else {
+                    abandonPendingWork(for: sessionID)
+                    return false
+                }
+                do {
+                    try await Task.sleep(for: .milliseconds(100))
+                } catch {
+                    abandonPendingWork(for: sessionID)
+                    return false
+                }
             }
         }
         return true

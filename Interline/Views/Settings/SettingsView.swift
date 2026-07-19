@@ -15,6 +15,7 @@ struct SettingsView: View {
     @AppStorage("showTranslationErrorNotifications") private var showErrorNotifications = true
     @State private var confirmClear = false
     @State private var clearMessage: String?
+    @State private var aiBenchmark = AIRefinementBenchmark()
 
     var body: some View {
         NavigationStack {
@@ -53,33 +54,8 @@ struct SettingsView: View {
                     }
                 }
 
-                Section {
-                    VStack(alignment: .leading, spacing: 12) {
-                        LabeledContent("AI refinement") {
-                            Text("\(aiRefinementIntensity)%")
-                                .foregroundStyle(.secondary)
-                                .monospacedDigit()
-                        }
-                        Slider(
-                            value: aiIntensityBinding,
-                            in: 0...100,
-                            step: 1,
-                            onEditingChanged: { isEditing in
-                                if !isEditing {
-                                    applyAIRefinementIntensity()
-                                }
-                            }
-                        )
-                        .accessibilityLabel("AI refinement")
-                        Text(aiPolicySummary)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                } header: {
-                    Text("Apple Intelligence")
-                } footer: {
-                    Text("The slider balances translation quality, context, and on-device heat.")
-                }
+                aiRefinementSection
+                benchmarkSection
 
                 Section {
                     Toggle(isOn: $showStatusIndicator) {
@@ -170,6 +146,50 @@ struct SettingsView: View {
             get: { clearMessage != nil },
             set: { if !$0 { clearMessage = nil } }
         )
+    }
+
+    private var aiRefinementSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 12) {
+                LabeledContent("AI refinement") {
+                    Text("\(aiRefinementIntensity)%")
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+                Slider(
+                    value: aiIntensityBinding,
+                    in: 0...100,
+                    step: 1,
+                    onEditingChanged: { isEditing in
+                        if !isEditing {
+                            applyAIRefinementIntensity()
+                        }
+                    }
+                )
+                .accessibilityLabel("AI refinement")
+                Text(aiPolicySummary)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("Apple Intelligence")
+        } footer: {
+            Text("The slider balances translation quality, context, and on-device heat.")
+        }
+    }
+
+    private var benchmarkSection: some View {
+        Section {
+            NavigationLink {
+                AIRefinementBenchmarkView(benchmark: aiBenchmark)
+            } label: {
+                Label("Measure AI refinement", systemImage: "gauge.with.dots.needle.67percent")
+            }
+        } header: {
+            Text("On-device AI benchmark")
+        } footer: {
+            Text("Run fixed examples on this phone to compare delay, CPU time, memory change, and thermal state for each context level.")
+        }
     }
 
     private var aiIntensityBinding: Binding<Double> {

@@ -152,8 +152,11 @@ struct InterlineTests {
         }
         #expect(sentenceInterval >= 2 && sentenceInterval <= 7)
         #expect(wordInterval >= 30 && wordInterval <= 72)
+        #expect(AIRefinementPolicy(level: 45).batchesCompletedIntervals)
+        #expect(!AIRefinementPolicy(level: 70).batchesCompletedIntervals)
         #expect(AIRefinementPolicy(level: 70).contextCount == 2)
         #expect(AIRefinementPolicy(level: 100).contextCount == 8)
+        #expect(ContextualTranslationRefiner.maximumContextItems == 8)
     }
 
     @Test

@@ -48,6 +48,13 @@ nonisolated struct AIRefinementPolicy: Equatable, Sendable {
         return true
     }
 
+    /// In this range, AI receives every caption accumulated since the prior
+    /// checkpoint as one coherent passage rather than only the trigger caption.
+    var batchesCompletedIntervals: Bool {
+        if case .periodic = kind { return true }
+        return false
+    }
+
     var contextCount: Int {
         if case .everySentence(let contextCount) = kind { return contextCount }
         // Selective and periodic refinement still need enough local context to
