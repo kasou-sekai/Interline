@@ -845,6 +845,24 @@ struct InterlineTests {
     }
 
     @Test
+    func testAIRefinementQueueCollapsesToThreeNewestSentencesAtTwelve() {
+        #expect(AIRefinementQueuePolicy.cleanupThreshold == 12)
+        #expect(AIRefinementQueuePolicy.retainedSentenceCount == 3)
+        #expect(AIRefinementQueuePolicy.removalCount(
+            pendingSentenceCount: 10,
+            incomingSentenceCount: 1
+        ) == 0)
+        #expect(AIRefinementQueuePolicy.removalCount(
+            pendingSentenceCount: 11,
+            incomingSentenceCount: 1
+        ) == 9)
+        #expect(AIRefinementQueuePolicy.removalCount(
+            pendingSentenceCount: 10,
+            incomingSentenceCount: 5
+        ) == 12)
+    }
+
+    @Test
     func testSessionTermMemoryConfirmsOnlyRepeatedHighConfidenceTerms() {
         var memory = SessionTermMemory()
 

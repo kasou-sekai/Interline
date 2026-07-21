@@ -39,6 +39,20 @@ nonisolated struct ProvisionalTranslationPolicy: Sendable {
     }
 }
 
+nonisolated enum AIRefinementQueuePolicy {
+    static let cleanupThreshold = 12
+    static let retainedSentenceCount = 3
+
+    static func removalCount(
+        pendingSentenceCount: Int,
+        incomingSentenceCount: Int
+    ) -> Int {
+        let total = pendingSentenceCount + incomingSentenceCount
+        guard total >= cleanupThreshold else { return 0 }
+        return max(0, total - retainedSentenceCount)
+    }
+}
+
 private struct RefinementCaptionJob {
     let captionID: UUID
     let source: String
@@ -179,7 +193,6 @@ final class LiveSessionController {
     private let maximumLiveCaptions = 500
     private let maximumTranslationBacklog = 200
     private let maximumProvisionalTranslationBacklog = 8
-    private let maximumRefinementBacklog = 12
     private var abandonedSessionIDs: Set<UUID> = []
     private var recognitionQualityByCaption: [UUID: RecognitionQuality] = [:]
     private var sessionTerms = SessionTermMemory()
@@ -802,30 +815,24 @@ final class LiveSessionController {
         fallbackDraft: String,
         glossary: String
     ) {
-        guard refinementQueue.count < maximumRefinementBacklog else {
-            updateCaption(id: job.captionID, translation: fallbackDraft, state: .unrefined)
-            notice = String(localized: "Refinement is busy. Some draft translations were retained.")
-            return
-        }
-        refinementQueue.append(
-            RefinementJob(
-                sessionID: job.sessionID,
-                captions: [
-                    RefinementCaptionJob(
-                        captionID: job.captionID,
-                        source: job.source,
-                        fallbackDraft: fallbackDraft,
-                        alternatives: job.recognitionQuality.alternatives
-                    )
-                ],
-                sourceLanguage: sourceLanguage,
-                targetLanguage: targetLanguage,
-                glossary: glossary,
-                contextCount: aiRefinementPolicy.contextCount,
-                isPeriodicBatch: false
-            )
+        let refinementJob = RefinementJob(
+            sessionID: job.sessionID,
+            captions: [
+                RefinementCaptionJob(
+                    captionID: job.captionID,
+                    source: job.source,
+                    fallbackDraft: fallbackDraft,
+                    alternatives: job.recognitionQuality.alternatives
+                )
+            ],
+            sourceLanguage: sourceLanguage,
+            targetLanguage: targetLanguage,
+            glossary: glossary,
+            contextCount: aiRefinementPolicy.contextCount,
+            isPeriodicBatch: false
         )
         updateCaption(id: job.captionID, translation: fallbackDraft, state: .refining)
+        enqueueRefinementJob(refinementJob)
         drainRefinementQueueIfNeeded()
     }
 
@@ -846,28 +853,59 @@ final class LiveSessionController {
             )
         }
         guard !jobs.isEmpty else { return }
-        guard refinementQueue.count < maximumRefinementBacklog else {
-            for job in jobs {
-                updateCaption(id: job.captionID, translation: job.fallbackDraft, state: .unrefined)
-            }
-            notice = String(localized: "Refinement is busy. Some draft translations were retained.")
-            return
-        }
-        refinementQueue.append(
-            RefinementJob(
-                sessionID: sessionID,
-                captions: jobs,
-                sourceLanguage: sourceLanguage,
-                targetLanguage: targetLanguage,
-                glossary: glossary,
-                contextCount: aiRefinementPolicy.contextCount,
-                isPeriodicBatch: true
-            )
+        let refinementJob = RefinementJob(
+            sessionID: sessionID,
+            captions: jobs,
+            sourceLanguage: sourceLanguage,
+            targetLanguage: targetLanguage,
+            glossary: glossary,
+            contextCount: aiRefinementPolicy.contextCount,
+            isPeriodicBatch: true
         )
         for job in jobs {
             updateCaption(id: job.captionID, translation: job.fallbackDraft, state: .refining)
         }
+        enqueueRefinementJob(refinementJob)
         drainRefinementQueueIfNeeded()
+    }
+
+    private func enqueueRefinementJob(_ job: RefinementJob) {
+        var removalCount = AIRefinementQueuePolicy.removalCount(
+            pendingSentenceCount: refinementQueue.reduce(0) { $0 + $1.captions.count },
+            incomingSentenceCount: job.captions.count
+        )
+        refinementQueue.append(job)
+        guard removalCount > 0 else { return }
+
+        var droppedCaptions: [RefinementCaptionJob] = []
+        while removalCount > 0, let oldestJob = refinementQueue.first {
+            if oldestJob.captions.count <= removalCount {
+                droppedCaptions.append(contentsOf: oldestJob.captions)
+                removalCount -= oldestJob.captions.count
+                refinementQueue.removeFirst()
+            } else {
+                droppedCaptions.append(contentsOf: oldestJob.captions.prefix(removalCount))
+                refinementQueue[0] = RefinementJob(
+                    sessionID: oldestJob.sessionID,
+                    captions: Array(oldestJob.captions.dropFirst(removalCount)),
+                    sourceLanguage: oldestJob.sourceLanguage,
+                    targetLanguage: oldestJob.targetLanguage,
+                    glossary: oldestJob.glossary,
+                    contextCount: oldestJob.contextCount,
+                    isPeriodicBatch: oldestJob.isPeriodicBatch
+                )
+                removalCount = 0
+            }
+        }
+
+        for caption in droppedCaptions {
+            updateCaption(
+                id: caption.captionID,
+                translation: caption.fallbackDraft,
+                state: .unrefined
+            )
+        }
+        notice = String(localized: "Refinement is busy. Some draft translations were retained.")
     }
 
     private func drainRefinementQueueIfNeeded() {
