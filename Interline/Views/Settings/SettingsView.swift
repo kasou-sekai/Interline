@@ -52,7 +52,12 @@ struct SettingsView: View {
 
                 Section {
                     Toggle(isOn: $showStatusIndicator) {
-                        Text("Translation status lights")
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Translation status lights")
+                            Text("Show the live status of system translation and AI refinement.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                     Toggle(isOn: $showErrorNotifications) {
                         Text("Error notifications")
