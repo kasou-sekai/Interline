@@ -19,16 +19,6 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    LabeledContent {
-                        Text("Private, on-device translation")
-                            .foregroundStyle(.secondary)
-                    } label: {
-                        Text("Interline")
-                            .font(.headline)
-                    }
-                }
-
                 Section("Transcription") {
                     VStack(alignment: .leading, spacing: 12) {
                         LabeledContent("Text size") {
@@ -167,7 +157,6 @@ struct SettingsView: View {
                     } label: {
                         Text(aiBenchmark.results.isEmpty ? "Test on-device AI" : "Test again")
                             .frame(maxWidth: .infinity)
-                            .frame(height: 50)
                     }
                     .buttonStyle(.glassProminent)
                     .buttonBorderShape(.capsule)

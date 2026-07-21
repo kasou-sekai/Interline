@@ -40,16 +40,6 @@
     "·" : {
 
     },
-    "%@ %@" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "%1$@ %2$@"
-          }
-        }
-      }
-    },
     "%@ → %@" : {
       "localizations" : {
         "en" : {
@@ -76,16 +66,6 @@
         }
       }
     },
-    "%lld. %@" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "%1$lld. %2$@"
-          }
-        }
-      }
-    },
     "%lld%%" : {
       "localizations" : {
         "zh-Hans" : {
@@ -96,40 +76,8 @@
         }
       }
     },
-    "0% · System translation only" : {
-
-    },
-    "1–30% · Low-confidence only" : {
-
-    },
-    "31–60% · Periodic refinement" : {
-
-    },
-    "61% · Every sentence, 1 caption" : {
-
-    },
-    "70% · Every sentence, 2 captions" : {
-
-    },
-    "80% · Every sentence, 3 captions" : {
-
-    },
-    "81% · Every sentence, 4 captions" : {
-
-    },
-    "85% · Every sentence, 5 captions" : {
-
-    },
-    "90% · Every sentence, 6 captions" : {
-
-    },
-    "96% · Every sentence, 7 captions" : {
-
-    },
-    "100% · Every sentence, 8 captions" : {
-
-    },
     "A clear translation preview" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -198,19 +146,10 @@
         }
       }
     },
-    "AI batch refined" : {
-
-    },
     "AI intensity" : {
 
     },
     "AI intensity has been set to 0%. System translation remains available." : {
-
-    },
-    "AI refined" : {
-
-    },
-    "AI refined %lld of 10 captions." : {
 
     },
     "AI refinement" : {
@@ -225,6 +164,9 @@
           }
         }
       }
+    },
+    "AI test failed" : {
+
     },
     "All local conversations were cleared." : {
       "localizations" : {
@@ -262,9 +204,6 @@
           }
         }
       }
-    },
-    "Alternatives: %@" : {
-
     },
     "Apple Intelligence" : {
 
@@ -312,9 +251,6 @@
           }
         }
       }
-    },
-    "ASR: %@" : {
-
     },
     "Audio input changed. Tap Start to reconnect." : {
       "localizations" : {
@@ -710,9 +646,6 @@
         }
       }
     },
-    "Critical" : {
-
-    },
     "Date" : {
       "localizations" : {
         "zh-Hans" : {
@@ -904,9 +837,6 @@
         }
       }
     },
-    "Each button starts an end-to-end measurement at the moment it is tapped. The test uses the same on-device Foundation Models refinement call as live captions, with a fixed English-to-Chinese example and the stated amount of preceding context." : {
-
-    },
     "Earlier captions were saved to this conversation." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -1060,15 +990,6 @@
         }
       }
     },
-    "Fair" : {
-
-    },
-    "Fast translation retained" : {
-
-    },
-    "Fast: %@" : {
-
-    },
     "Finish the required items below before your first conversation." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -1079,12 +1000,6 @@
           }
         }
       }
-    },
-    "Fixed 10-caption passage" : {
-
-    },
-    "For a useful comparison, keep the phone in the same thermal state and repeat a profile after the first run. The first call may include model wake-up time." : {
-
     },
     "French" : {
       "localizations" : {
@@ -1117,9 +1032,6 @@
       }
     },
     "History" : {
-
-    },
-    "How to measure" : {
 
     },
     "Inline" : {
@@ -1369,13 +1281,7 @@
         }
       }
     },
-    "Measure AI refinement" : {
-
-    },
     "Menu" : {
-
-    },
-    "Metric notes" : {
 
     },
     "Microphone" : {
@@ -1422,9 +1328,6 @@
         }
       }
     },
-    "No Foundation Models request; reports the AI add-on cost only." : {
-
-    },
     "No offline speech languages are installed." : {
       "localizations" : {
         "zh-Hans" : {
@@ -1436,9 +1339,6 @@
       }
     },
     "No transcript" : {
-
-    },
-    "Nominal" : {
 
     },
     "Not supported by this device" : {
@@ -1502,9 +1402,6 @@
         }
       }
     },
-    "On-device AI benchmark" : {
-
-    },
     "On-device interpreter" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -1520,15 +1417,6 @@
 
     },
     "One or more language packs could not be downloaded." : {
-
-    },
-    "One real refinement with %lld fixed preceding captions." : {
-
-    },
-    "One real refinement with 3 captions; normal use only runs it for uncertain recognition." : {
-
-    },
-    "One real refinement with 3 captions; normal use runs it every few sentences." : {
 
     },
     "Only low-confidence captions are refined." : {
@@ -1776,9 +1664,6 @@
         }
       }
     },
-    "Profiles" : {
-
-    },
     "Readiness is checked when the app opens and before a conversation starts." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -1983,12 +1868,6 @@
         }
       }
     },
-    "Run all profiles" : {
-
-    },
-    "Run fixed examples on this phone to compare delay, CPU time, memory change, and thermal state for each context level." : {
-
-    },
     "Save" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2009,9 +1888,6 @@
           }
         }
       }
-    },
-    "Serious" : {
-
     },
     "Set up Interline" : {
       "extractionState" : "stale",
@@ -2058,9 +1934,6 @@
           }
         }
       }
-    },
-    "Shown: %@" : {
-
     },
     "Side by side" : {
       "localizations" : {
@@ -2286,9 +2159,6 @@
         }
       }
     },
-    "Test" : {
-
-    },
     "Test again" : {
 
     },
@@ -2315,9 +2185,6 @@
           }
         }
       }
-    },
-    "The captions are processed in order. Each profile receives its own previous translated captions, timing, confidence, and recognition alternatives. The passage deliberately includes wrong ASR words and ambiguous pronouns." : {
-
     },
     "The complete transcript was copied to the clipboard." : {
       "localizations" : {
@@ -2401,9 +2268,6 @@
         }
       }
     },
-    "The slider balances translation quality, context, and on-device heat." : {
-
-    },
     "The system language model is currently unavailable" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2431,16 +2295,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "字幕记录会保留在最近的对话中。"
-          }
-        }
-      }
-    },
-    "Thermal: %@ · Low Power Mode: %@" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "Thermal: %1$@ · Low Power Mode: %2$@"
           }
         }
       }
@@ -2476,7 +2330,7 @@
         }
       }
     },
-    "Time includes the button-to-result delay. CPU time is process CPU consumed during that interval. Memory is the process resident-memory change from start to finish, not a peak-memory or battery-energy measurement." : {
+    "This setting requires more phone performance and may cause the device to become warm while Interline is running." : {
 
     },
     "Transcript" : {
@@ -2766,9 +2620,6 @@
           }
         }
       }
-    },
-    "Unknown" : {
-
     },
     "Unknown error" : {
       "localizations" : {
