@@ -824,8 +824,9 @@ nonisolated struct StableCaptionSegmenter: Sendable {
             // a new caption at the next linguistically safe fragment boundary.
             // Looking at the incoming fragment before flushing avoids cutting
             // Japanese words and conjugations merely to hit an exact deadline.
-            let hasReachedBufferingTimeout = max(timestamp, endTimestamp)
-                - pending.timestamp >= Self.bufferingSegmentationDelay
+            let hasReachedBufferingTimeout = language.prefersIncrementalDictationPreview
+                && max(timestamp, endTimestamp) - pending.timestamp
+                    >= Self.bufferingSegmentationDelay
             let keepsLinguisticBoundary = Self.shouldKeepBoundaryJoined(
                 pending.text,
                 phrase,

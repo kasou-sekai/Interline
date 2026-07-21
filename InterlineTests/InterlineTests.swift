@@ -90,6 +90,33 @@ struct InterlineTests {
     }
 
     @Test
+    func testEnglishDoesNotUseTheCJKTwoSecondBufferBoundary() {
+        var segmenter = StableCaptionSegmenter(language: .english)
+        let first = "The people who are building these systems"
+        let second = "will need to understand how they behave"
+        let third = "in the real world."
+
+        #expect(segmenter.appendFinalPhrase(
+            first,
+            timestamp: 0,
+            endTimestamp: 1.5
+        ).isEmpty)
+        #expect(segmenter.appendFinalPhrase(
+            second,
+            timestamp: 1.55,
+            endTimestamp: 2.6
+        ).isEmpty)
+        #expect(segmenter.appendFinalPhrase(
+            third,
+            timestamp: 2.65,
+            endTimestamp: 3.3
+        ).isEmpty)
+
+        #expect(segmenter.flushTerminalIfNeeded()?.text
+            == "\(first) \(second) \(third)")
+    }
+
+    @Test
     func testStableCaptionSegmenterWaitsBeforeFinalizingAShortPunctuatedFragment() {
         var segmenter = StableCaptionSegmenter()
 
