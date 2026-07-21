@@ -15,6 +15,66 @@
             "state" : "translated",
             "value" : "并语"
           }
+        },
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interline"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interline"
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interline"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interline"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interline"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interline"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interline"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interline"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "並語"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interline"
+          }
         }
       }
     },
@@ -32,6 +92,66 @@
             "state" : "translated",
             "value" : "Interline"
           }
+        },
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interline"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interline"
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interline"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interline"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interline"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interline"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interline"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interline"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interline"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interline"
+          }
         }
       }
     },
@@ -41,13 +161,73 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Interline uses the microphone to create live bilingual captions. Audio is not recorded."
+            "value" : "Interline uses the microphone to create live bilingual captions. Audio is saved only when you enable conversation recording."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "并语使用麦克风生成实时双语字幕，不会保存录音。"
+            "value" : "并语使用麦克风生成实时双语字幕。仅当你开启对话录音时才会保存音频。"
+          }
+        },
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يستخدم Interline الميكروفون لإنشاء تسميات توضيحية ثنائية اللغة مباشرة. لا يُحفظ الصوت إلا عند تفعيل تسجيل المحادثة."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Interline usa o microfone para criar legendas bilíngues ao vivo. O áudio só é salvo quando você ativa a gravação da conversa."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interline gebruikt de microfoon om live tweetalige ondertiteling te maken. Audio wordt alleen bewaard als je gespreksopname inschakelt."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interline utilise le microphone pour créer des sous-titres bilingues en direct. L’audio n’est enregistré que si vous activez l’enregistrement de la conversation."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interline verwendet das Mikrofon, um zweisprachige Live-Untertitel zu erstellen. Audio wird nur gespeichert, wenn du die Gesprächsaufnahme aktivierst."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interline usa il microfono per creare sottotitoli bilingui in tempo reale. L’audio viene salvato solo se attivi la registrazione della conversazione."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interline はマイクを使用してリアルタイムの二言語字幕を作成します。会話の録音を有効にした場合のみ音声を保存します。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interline은 마이크를 사용하여 실시간 이중 언어 자막을 만듭니다. 대화 녹음을 켠 경우에만 오디오가 저장됩니다."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "並語使用麥克風產生即時雙語字幕。只有在你開啟對話錄音時才會儲存音訊。"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interline usa el micrófono para crear subtítulos bilingües en directo. El audio solo se guarda cuando activas la grabación de la conversación."
           }
         }
       }
@@ -65,6 +245,66 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "并语使用设备端语音识别生成实时字幕。"
+          }
+        },
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يستخدم Interline التعرف على الكلام على الجهاز لإنشاء تسميات توضيحية مباشرة."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Interline usa o reconhecimento de fala no dispositivo para criar legendas ao vivo."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interline gebruikt spraakherkenning op het apparaat om live ondertiteling te maken."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interline utilise la reconnaissance vocale sur l’appareil pour créer des sous-titres en direct."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interline verwendet die Spracherkennung auf dem Gerät, um Live-Untertitel zu erstellen."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interline usa il riconoscimento vocale sul dispositivo per creare sottotitoli in tempo reale."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interline はデバイス上の音声認識を使用してリアルタイム字幕を作成します。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interline은 기기 내 음성 인식을 사용하여 실시간 자막을 만듭니다."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "並語使用裝置端語音辨識產生即時字幕。"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Interline usa el reconocimiento de voz en el dispositivo para crear subtítulos en directo."
           }
         }
       }
