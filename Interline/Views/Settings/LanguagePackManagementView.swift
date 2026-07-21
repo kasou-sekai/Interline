@@ -134,12 +134,7 @@ private struct SpeechPackRow: View {
                     .foregroundStyle(.secondary)
             }
         } label: {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(pack.language.name)
-                Text(statusLabel)
-                    .font(.footnote)
-                    .foregroundStyle(statusColor)
-            }
+            Text(pack.language.name)
         }
     }
 
@@ -148,14 +143,5 @@ private struct SpeechPackRow: View {
             return String(localized: "Managed by iOS")
         }
         return pack.state.label
-    }
-
-    private var statusColor: Color {
-        switch pack.state {
-        case .checking: .secondary
-        case .ready: .green
-        case .needsAction: .orange
-        case .unavailable: .red
-        }
     }
 }

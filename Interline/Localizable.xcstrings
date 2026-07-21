@@ -289,6 +289,9 @@
         }
       }
     },
+    "Blue — live rough translation" : {
+
+    },
     "Built-in Microphone" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -973,6 +976,9 @@
     "Error notifications" : {
 
     },
+    "Error notifications disappear automatically after a few seconds." : {
+
+    },
     "Export audio" : {
 
     },
@@ -1040,6 +1046,9 @@
           }
         }
       }
+    },
+    "Green — AI refinement complete" : {
+
     },
     "History" : {
 
@@ -1497,6 +1506,9 @@
         }
       }
     },
+    "Orange — waiting for translation or AI refinement" : {
+
+    },
     "Original" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -1772,6 +1784,9 @@
       }
     },
     "Record conversation audio" : {
+
+    },
+    "Red — refinement unavailable or translation failed" : {
 
     },
     "Refine every %lld sentences or %lld words." : {
@@ -2172,9 +2187,6 @@
           }
         }
       }
-    },
-    "Status lights show refinement progress. Error notifications disappear automatically after a few seconds." : {
-
     },
     "Summary" : {
 
