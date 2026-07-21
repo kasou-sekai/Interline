@@ -169,6 +169,7 @@ final class LiveSessionController {
     private var activeRefinementJob: RefinementJob?
     private var isRefining = false
     private var provisionalCaptionID: UUID?
+    private var provisionalCaptionIDs: [UUID] = []
     private var recentFinalSegmentKeys: [Int64] = []
     private var timerTask: Task<Void, Never>?
     private var sessionRecord: SessionRecord?
@@ -177,6 +178,7 @@ final class LiveSessionController {
     private var nextOrder = 0
     private let maximumLiveCaptions = 500
     private let maximumTranslationBacklog = 200
+    private let maximumProvisionalTranslationBacklog = 8
     private let maximumRefinementBacklog = 12
     private var abandonedSessionIDs: Set<UUID> = []
     private var recognitionQualityByCaption: [UUID: RecognitionQuality] = [:]
@@ -291,7 +293,7 @@ final class LiveSessionController {
         }
     }
 
-    func start(in context: ModelContext) async {
+    func start(in context: ModelContext, recordAudio: Bool = true) async {
         guard state == .idle, sourceLanguage != targetLanguage else { return }
         state = .starting
         errorMessage = nil
@@ -301,6 +303,7 @@ final class LiveSessionController {
         elapsed = 0
         captions.removeAll(keepingCapacity: true)
         provisionalCaptionID = nil
+        provisionalCaptionIDs.removeAll(keepingCapacity: true)
         recentFinalSegmentKeys.removeAll(keepingCapacity: true)
         cancelProvisionalTranslation(clearQueuedWork: true)
         archivedCaptionCount = 0
@@ -312,11 +315,15 @@ final class LiveSessionController {
         pendingPeriodicCaptionIDs.removeAll(keepingCapacity: true)
 
         let title = "\(sourceLanguage.shortName) → \(targetLanguage.shortName) · \(AppFormatters.sessionDate.string(from: .now))"
+        let sessionID = UUID()
+        let audioFilename = recordAudio ? AudioRecordingStore.filename(for: sessionID) : nil
         let record = SessionRecord(
+            id: sessionID,
             title: title,
             sourceLanguage: sourceLanguage,
             targetLanguage: targetLanguage,
-            glossaryText: glossary
+            glossaryText: glossary,
+            audioFilename: audioFilename
         )
         context.insert(record)
         sessionRecord = record
@@ -332,13 +339,18 @@ final class LiveSessionController {
         }
 
         do {
+            let recordingURL = try recordAudio
+                ? AudioRecordingStore.prepareURL(for: sessionID)
+                : nil
             try await transcription.start(
                 language: sourceLanguage,
-                contextualStrings: glossaryTerms
+                contextualStrings: glossaryTerms,
+                recordingURL: recordingURL
             )
             state = .listening
             startTimer()
         } catch {
+            AudioRecordingStore.remove(filename: audioFilename)
             if let sessionRecord { context.delete(sessionRecord) }
             do {
                 try context.save()
@@ -418,6 +430,7 @@ final class LiveSessionController {
         }
         sessionRecord = nil
         provisionalCaptionID = nil
+        provisionalCaptionIDs.removeAll(keepingCapacity: true)
         captions.removeAll { !$0.isSourceStable }
         state = .idle
         if errorMessage == nil {
@@ -469,55 +482,129 @@ final class LiveSessionController {
             return
         }
 
-        let captionID: UUID
-        if let provisionalCaptionID,
-           let index = captions.firstIndex(where: { $0.id == provisionalCaptionID }) {
-            captionID = provisionalCaptionID
-            let sourceChanged = captions[index].sourceText != update.text
-                || captions[index].isSourceStable != update.isFinal
-            captions[index].timestamp = update.timestamp
-            captions[index].sourceText = update.text
-            captions[index].isSourceStable = update.isFinal
-            if sourceChanged {
-                captions[index].translationState = update.isFinal
-                    ? .queued
-                    : (captions[index].translatedText.isEmpty ? .queued : .preview)
-            }
-        } else {
-            // SpeechTranscriber can change a result's timestamp while stabilizing it.
-            // Keep one explicit provisional slot instead of treating that timestamp
-            // as the UI identity, otherwise stale gray rows remain on screen.
-            captions.removeAll { !$0.isSourceStable }
-            captionID = UUID()
-            captions.append(
-                LiveCaption(
-                    id: captionID,
-                    timestamp: update.timestamp,
-                    sourceText: update.text,
-                    translatedText: "",
-                    isSourceStable: update.isFinal,
-                    translationState: .queued,
-                    orderIndex: nextOrder
-                )
-            )
-            nextOrder += 1
-            trimLiveWindowIfNeeded()
+        if !update.isFinal {
+            receiveProvisional(update)
+            return
         }
+
+        receiveStable(update)
+    }
+
+    private func receiveProvisional(_ update: TranscriptionUpdate) {
+        let chunks = ProvisionalDisplayChunker.chunks(
+            in: update.text,
+            language: sourceLanguage
+        )
+        guard !chunks.isEmpty else { return }
+
+        let previousActiveID = provisionalCaptionID
+        if provisionalCaptionIDs.count > chunks.count {
+            let removedIDs = Array(provisionalCaptionIDs[chunks.count...])
+            let removedSet = Set(removedIDs)
+            provisionalCaptionIDs.removeLast(removedIDs.count)
+            captions.removeAll { removedSet.contains($0.id) }
+            recognitionQualityByCaption = recognitionQualityByCaption.filter {
+                !removedSet.contains($0.key)
+            }
+            translationQueue.removeAll {
+                !$0.isSourceStable && removedSet.contains($0.captionID)
+            }
+        }
+
+        for (index, chunk) in chunks.enumerated() {
+            let captionID: UUID
+            let sourceChanged: Bool
+            if index < provisionalCaptionIDs.count,
+               let captionIndex = captions.firstIndex(where: {
+                   $0.id == provisionalCaptionIDs[index]
+               }) {
+                captionID = provisionalCaptionIDs[index]
+                sourceChanged = captions[captionIndex].sourceText != chunk
+                captions[captionIndex].timestamp = update.timestamp + Double(index) * 0.001
+                captions[captionIndex].sourceText = chunk
+                if sourceChanged {
+                    captions[captionIndex].translationState = captions[captionIndex]
+                        .translatedText.isEmpty ? .queued : .preview
+                }
+            } else {
+                captionID = UUID()
+                sourceChanged = true
+                provisionalCaptionIDs.append(captionID)
+                captions.append(
+                    LiveCaption(
+                        id: captionID,
+                        timestamp: update.timestamp + Double(index) * 0.001,
+                        sourceText: chunk,
+                        translatedText: "",
+                        isSourceStable: false,
+                        translationState: .queued,
+                        orderIndex: nextOrder
+                    )
+                )
+                nextOrder += 1
+            }
+
+            recognitionQualityByCaption[captionID] = RecognitionQuality(
+                confidence: update.confidence,
+                alternatives: index == chunks.count - 1 ? update.alternatives : []
+            )
+
+            // Rows before the volatile tail are already fixed by the preview
+            // assembler. Translate a changed sealed row once instead of making
+            // it wait behind every revision of the last row.
+            if sourceChanged,
+               index < chunks.count - 1,
+               ProvisionalTranslationPolicy.isReady(chunk) {
+                enqueueTranslation(for: captionID, isSourceStable: false)
+            }
+        }
+        trimLiveWindowIfNeeded()
+
+        provisionalCaptionID = provisionalCaptionIDs.last
+        if previousActiveID != provisionalCaptionID {
+            provisionalTranslationTask?.cancel()
+            provisionalTranslationTask = nil
+        }
+        if let provisionalCaptionID {
+            scheduleProvisionalTranslation(for: provisionalCaptionID)
+        }
+    }
+
+    private func receiveStable(_ update: TranscriptionUpdate) {
+        // Replace every visible preview row atomically with the accurate row.
+        // AudioTranscriptionService immediately republishes any preview suffix
+        // beyond this accurate range, so genuinely new speech remains visible.
+        let provisionalSet = Set(provisionalCaptionIDs)
+        captions.removeAll {
+            provisionalSet.contains($0.id) || !$0.isSourceStable
+        }
+        recognitionQualityByCaption = recognitionQualityByCaption.filter {
+            !provisionalSet.contains($0.key)
+        }
+        provisionalCaptionIDs.removeAll(keepingCapacity: true)
+        provisionalCaptionID = nil
+        cancelProvisionalTranslation(clearQueuedWork: true)
+
+        let captionID = UUID()
+        captions.append(
+            LiveCaption(
+                id: captionID,
+                timestamp: update.timestamp,
+                sourceText: update.text,
+                translatedText: "",
+                isSourceStable: true,
+                translationState: .queued,
+                orderIndex: nextOrder
+            )
+        )
+        nextOrder += 1
+        trimLiveWindowIfNeeded()
 
         recognitionQualityByCaption[captionID] = RecognitionQuality(
             confidence: update.confidence,
             alternatives: update.alternatives
         )
 
-        guard update.isFinal else {
-            provisionalCaptionID = captionID
-            scheduleProvisionalTranslation(for: captionID)
-            return
-        }
-
-        cancelProvisionalTranslation(clearQueuedWork: true)
-        provisionalCaptionID = nil
-        captions.removeAll { !$0.isSourceStable }
         recentFinalSegmentKeys.append(update.segmentKey)
         if recentFinalSegmentKeys.count > 256 {
             recentFinalSegmentKeys.removeFirst(recentFinalSegmentKeys.count - 256)
@@ -624,9 +711,17 @@ final class LiveSessionController {
                 ?? translationQueue.endIndex
             translationQueue.insert(job, at: insertionIndex)
         } else {
-            // There is only one live provisional caption. Replace any waiting
-            // provisional work and keep it behind every completed sentence.
-            translationQueue.removeAll { !$0.isSourceStable }
+            // Keep one newest job per visible preview row. Sealed preview rows
+            // remain visible while only the final row keeps changing.
+            translationQueue.removeAll {
+                !$0.isSourceStable && $0.captionID == id
+            }
+            let provisionalBacklog = translationQueue.lazy
+                .filter { !$0.isSourceStable }
+                .count
+            guard provisionalBacklog < maximumProvisionalTranslationBacklog else {
+                return
+            }
             translationQueue.append(job)
         }
         translationSignalContinuation?.yield(())

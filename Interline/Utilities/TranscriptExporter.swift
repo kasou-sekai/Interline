@@ -44,6 +44,31 @@ enum TranscriptExporter {
         return lines.joined(separator: "\n")
     }
 
+    static func subtitles(for session: SessionRecord) -> String {
+        let captions = session.orderedCaptions
+        return captions.enumerated().map { index, caption in
+            let nextTimestamp = captions.indices.contains(index + 1)
+                ? captions[index + 1].timestamp
+                : max(caption.timestamp + 2, session.duration)
+            let end = max(caption.timestamp + 0.5, nextTimestamp - 0.001)
+            return [
+                "\(index + 1)",
+                "\(srtTimestamp(caption.timestamp)) --> \(srtTimestamp(end))",
+                caption.sourceText,
+                caption.translatedText
+            ].joined(separator: "\n")
+        }.joined(separator: "\n\n")
+    }
+
+    private static func srtTimestamp(_ interval: TimeInterval) -> String {
+        let milliseconds = max(0, Int((interval * 1_000).rounded()))
+        let hours = milliseconds / 3_600_000
+        let minutes = (milliseconds / 60_000) % 60
+        let seconds = (milliseconds / 1_000) % 60
+        let remainder = milliseconds % 1_000
+        return String(format: "%02d:%02d:%02d,%03d", hours, minutes, seconds, remainder)
+    }
+
     static func temporaryFile(content: String, filename: String, extension fileExtension: String) -> URL? {
         do {
             let url = FileManager.default.temporaryDirectory

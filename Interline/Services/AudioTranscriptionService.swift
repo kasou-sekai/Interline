@@ -528,7 +528,7 @@ nonisolated struct ProvisionalTranscriptAssembler: Sendable {
         return 1 - Double(previous[right.count]) / Double(max(left.count, right.count))
     }
 
-    private static func formattedForLiveDisplay(
+    static func formattedForLiveDisplay(
         _ text: String,
         language: LanguageOption
     ) -> String {
@@ -626,6 +626,34 @@ nonisolated struct ProvisionalTranscriptAssembler: Sendable {
     }
 }
 
+/// Converts the replaceable live hypothesis into several short UI rows. The
+/// transcript assembler already applies tokenizer-aware CJK line boundaries;
+/// reapplying it here also covers an accurate pending prefix prepended after
+/// the assembler produced its snapshot.
+nonisolated enum ProvisionalDisplayChunker {
+    static func chunks(
+        in text: String,
+        language: LanguageOption
+    ) -> [String] {
+        switch language {
+        case .simplifiedChinese, .traditionalChinese, .japanese, .korean:
+            break
+        default:
+            let compact = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return compact.isEmpty ? [] : [compact]
+        }
+        let formatted = ProvisionalTranscriptAssembler.formattedForLiveDisplay(
+            text.replacingOccurrences(of: "\n", with: ""),
+            language: language
+        )
+        let chunks = formatted
+            .split(separator: "\n")
+            .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        return chunks.isEmpty ? [] : chunks
+    }
+}
+
 /// SpeechTranscriber finalizes acoustically convenient phrases, which can be as
 /// short as one or two words. Keep that low-latency behavior internally, then
 /// combine adjacent final phrases into captions that better match how people
@@ -709,7 +737,19 @@ nonisolated struct StableCaptionSegmenter: Sendable {
         // those first; otherwise an internal full stop is invisible to the
         // outer buffer and the later duration limit can split the next sentence
         // in the middle of a clause.
-        let fragments = Self.captionFragments(in: phrase, language: language)
+        let initialFragments = Self.captionFragments(in: phrase, language: language)
+        let initialWeight = max(1, initialFragments.reduce(0) { $0 + $1.count })
+        let resultDuration = max(endTimestamp - timestamp, 0)
+        let fragments = initialFragments.flatMap { fragment in
+            let estimatedDuration = resultDuration
+                * Double(max(1, fragment.count))
+                / Double(initialWeight)
+            return Self.timeBoundedFragments(
+                in: fragment,
+                estimatedDuration: estimatedDuration,
+                language: language
+            )
+        }
         let totalWeight = max(1, fragments.reduce(0) { $0 + $1.count })
         let duration = max(
             endTimestamp - timestamp,
@@ -843,10 +883,14 @@ nonisolated struct StableCaptionSegmenter: Sendable {
         }
 
         guard let pending else { return updates }
-        // Japanese needs one fragment of lookahead before a hard-length split:
-        // SpeechTranscriber can finalize at `感` / `情` or `旅し` / `て`.
+        // Chinese and Japanese need one fragment of lookahead before a
+        // hard-length split: SpeechTranscriber can finalize at `层面` / `的。`,
+        // `感` / `情`, or `旅し` / `て`.
         // The quiet-window timer still bounds the wait when no fragment follows.
-        let canFlushHardLimitWithoutLookahead = language != .japanese
+        let requiresHardLimitLookahead = language == .simplifiedChinese
+            || language == .traditionalChinese
+            || language == .japanese
+        let canFlushHardLimitWithoutLookahead = !requiresHardLimitLookahead
             && Self.hasReachedReadingLimit(
                 pending.text,
                 language: language,
@@ -915,14 +959,15 @@ nonisolated struct StableCaptionSegmenter: Sendable {
         guard !update.isFinal,
               let pending,
               !Self.endsSentence(pending.text),
-              update.timestamp >= pending.endTimestamp - 0.10 else {
+              update.timestamp >= pending.endTimestamp - 0.60 else {
             return update
         }
         // Separate transcribers do not have to choose identical audio ranges.
         // If the fast preview already contains the buffered accurate prefix,
         // prepending it again would visibly duplicate the beginning of a CJK
         // sentence.
-        let combined = update.text.hasPrefix(pending.text)
+        let compactPreview = update.text.replacingOccurrences(of: "\n", with: "")
+        let combined = compactPreview.hasPrefix(pending.text)
             ? update.text
             : Self.join(pending.text, update.text, language: language)
         return TranscriptionUpdate(
@@ -1084,6 +1129,82 @@ nonisolated struct StableCaptionSegmenter: Sendable {
         let sentences = sentenceFragments(in: text, language: language)
         guard language != .english else { return sentences }
         return sentences.flatMap { readingLengthFragments(in: $0, language: language) }
+    }
+
+    /// SpeechAnalyzer can occasionally return one seven- or eight-second
+    /// Chinese final result. Outer buffering rules cannot split that callback,
+    /// so divide it proportionally at tokenizer or clause boundaries. This is
+    /// limited to Chinese: Japanese benefits more from waiting for its
+    /// conjugation boundary, while space-delimited languages already have
+    /// frequent reliable phrase boundaries.
+    private static func timeBoundedFragments(
+        in text: String,
+        estimatedDuration: TimeInterval,
+        language: LanguageOption
+    ) -> [String] {
+        guard language == .simplifiedChinese || language == .traditionalChinese else {
+            return [text]
+        }
+        let meaningfulCount = text.lazy.filter { $0.isLetter || $0.isNumber }.count
+        let durationPieces = Int(ceil(estimatedDuration / bufferingSegmentationDelay))
+        let readabilityPieces = meaningfulCount / 8
+        let desiredCount = min(durationPieces, readabilityPieces)
+        guard desiredCount > 1 else { return [text] }
+
+        let tokenRanges = wordTokenRanges(in: text, language: language)
+        guard !tokenRanges.isEmpty else { return [text] }
+        var result: [String] = []
+        var start = text.startIndex
+        var piecesRemaining = desiredCount
+        while piecesRemaining > 1 {
+            let remainingCount = text[start...].count
+            let idealLength = max(8, remainingCount / piecesRemaining)
+            let ideal = text.index(
+                start,
+                offsetBy: idealLength,
+                limitedBy: text.endIndex
+            ) ?? text.endIndex
+            let minimumRemainder = 8 * (piecesRemaining - 1)
+            let eligibleTokenEnds = tokenRanges.map(\.upperBound).filter {
+                $0 > start
+                    && text[$0...].count >= minimumRemainder
+            }
+            guard !eligibleTokenEnds.isEmpty else { break }
+
+            let lowerUsefulLength = max(6, idealLength / 2)
+            let clauseEnds = clauseBoundaries(
+                in: text,
+                after: start,
+                through: eligibleTokenEnds.last!
+            ).filter {
+                text[start..<$0].count >= lowerUsefulLength
+                    && text[$0...].count >= minimumRemainder
+            }
+            let nearbyClause = clauseEnds.min {
+                abs(text.distance(from: ideal, to: $0))
+                    < abs(text.distance(from: ideal, to: $1))
+            }
+            let nearestToken = eligibleTokenEnds.min {
+                abs(text.distance(from: ideal, to: $0))
+                    < abs(text.distance(from: ideal, to: $1))
+            }
+            var boundary = nearbyClause ?? nearestToken!
+            boundary = includingTrailingPunctuation(
+                from: boundary,
+                through: text.endIndex,
+                in: text
+            )
+            let fragment = String(text[start..<boundary])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !fragment.isEmpty else { break }
+            result.append(fragment)
+            start = skippingWhitespace(from: boundary, in: text)
+            piecesRemaining -= 1
+        }
+        let remainder = String(text[start...])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !remainder.isEmpty { result.append(remainder) }
+        return result.count > 1 ? result : [text]
     }
 
     private static func isReadableFinalCaption(
@@ -1359,6 +1480,22 @@ nonisolated enum AudioSessionBridge {
         }
     }
 
+    static func configureForPlaybackAndActivate() async throws {
+        try await withCheckedThrowingContinuation {
+            (continuation: CheckedContinuation<Void, any Error>) in
+            queue.async {
+                let session = AVAudioSession.sharedInstance()
+                do {
+                    try session.setCategory(.playback, mode: .spokenAudio)
+                } catch {
+                    continuation.resume(throwing: error)
+                    return
+                }
+                activateSession(session, continuation: continuation)
+            }
+        }
+    }
+
     static func deactivate() async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             queue.async {
@@ -1405,12 +1542,40 @@ nonisolated enum AudioSessionBridge {
 nonisolated enum AudioInputTapBridge {
     static func makeHandler(
         converter: AudioConverterBox,
-        continuation: AsyncStream<AnalyzerInput>.Continuation
+        continuation: AsyncStream<AnalyzerInput>.Continuation,
+        recordingSink: AudioRecordingSink?
     ) -> AVAudioNodeTapBlock {
         { buffer, _ in
+            recordingSink?.append(buffer)
             guard let converted = converter.convert(buffer) else { return }
             continuation.yield(AnalyzerInput(buffer: converted))
         }
+    }
+}
+
+/// AVAudioFile performs the AAC encoding while the input tap supplies the same
+/// PCM buffers used by transcription. AAC at 64 kbps keeps an hour of speech
+/// near 30 MB without introducing a second microphone capture pipeline.
+nonisolated final class AudioRecordingSink: @unchecked Sendable {
+    private let file: AVAudioFile
+
+    init(url: URL, inputFormat: AVAudioFormat) throws {
+        let settings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVSampleRateKey: inputFormat.sampleRate,
+            AVNumberOfChannelsKey: Int(inputFormat.channelCount),
+            AVEncoderBitRateKey: 64_000
+        ]
+        file = try AVAudioFile(
+            forWriting: url,
+            settings: settings,
+            commonFormat: inputFormat.commonFormat,
+            interleaved: inputFormat.isInterleaved
+        )
+    }
+
+    func append(_ buffer: AVAudioPCMBuffer) {
+        try? file.write(from: buffer)
     }
 }
 
@@ -1436,6 +1601,8 @@ final class AudioTranscriptionService {
     private var delayedCaptionFlushTask: Task<Void, Never>?
     private var notificationTasks: [Task<Void, Never>] = []
     private var tapInstalled = false
+    private var recordingURL: URL?
+    private var recordingSink: AudioRecordingSink?
     private var currentLanguage: LanguageOption?
     private var currentContextualStrings: [String] = []
     private var routeRequiresRestart = false
@@ -1444,6 +1611,7 @@ final class AudioTranscriptionService {
     private var lastEmittedTimestamp: TimeInterval = 0
     private var accurateFinalizedThrough: TimeInterval = 0
     private var recentAccurateFinalizations: [AccurateFinalization] = []
+    private var confirmsFromFastDictation = false
     private var pendingPreviewUpdate: TranscriptionUpdate?
     private var captionSegmenter = StableCaptionSegmenter()
     private var provisionalCaptionStabilizer = ProvisionalCaptionStabilizer()
@@ -1459,11 +1627,17 @@ final class AudioTranscriptionService {
         notificationTasks.forEach { $0.cancel() }
     }
 
-    func start(language: LanguageOption, contextualStrings: [String]) async throws {
+    func start(
+        language: LanguageOption,
+        contextualStrings: [String],
+        recordingURL: URL? = nil
+    ) async throws {
         guard !isRunning else { return }
 
         currentLanguage = language
         currentContextualStrings = contextualStrings
+        self.recordingURL = recordingURL
+        recordingSink = nil
         timelineOffset = 0
         lastEmittedTimestamp = 0
         captionSegmenter = StableCaptionSegmenter(language: language)
@@ -1534,8 +1708,8 @@ final class AudioTranscriptionService {
             // large phrase in CJK languages. For those scripts, use the same
             // model family as system keyboard dictation: its short-form,
             // frequently-finalizing preset is optimized for incremental text.
-            // This module is display-only; SpeechTranscriber remains the source
-            // of truth for accurate final captions.
+            // Chinese and Japanese can also use this module as their confirmed
+            // low-latency source; other languages keep it display-only.
             let dictationPreviewTranscriber: DictationTranscriber?
             if language.prefersIncrementalDictationPreview,
                let dictationLocale = await DictationTranscriber.supportedLocale(
@@ -1552,6 +1726,8 @@ final class AudioTranscriptionService {
             } else {
                 dictationPreviewTranscriber = nil
             }
+            confirmsFromFastDictation = language.confirmsFromFastDictation
+                && dictationPreviewTranscriber != nil
 
             // Follow Apple's live-transcription pattern with volatile and final
             // results from one SpeechTranscriber whenever a separate CJK
@@ -1596,6 +1772,12 @@ final class AudioTranscriptionService {
                   let converter = AudioConverterBox(inputFormat: inputFormat, outputFormat: analysisFormat) else {
                 throw TranscriptionError.audioFormatUnavailable
             }
+            if recordingSink == nil, let recordingURL {
+                recordingSink = try AudioRecordingSink(
+                    url: recordingURL,
+                    inputFormat: inputFormat
+                )
+            }
 
             // Keep several seconds of converted audio during a short model
             // stall. A 64-buffer window can discard speech too quickly and
@@ -1620,6 +1802,14 @@ final class AudioTranscriptionService {
                 do {
                     for try await result in accurateTranscriber.results {
                         guard !Task.isCancelled else { break }
+                        // In Chinese/Japanese fast mode, DictationTranscriber
+                        // owns both provisional and confirmed captions. Keep
+                        // draining the accurate stream so its module cannot
+                        // back-pressure SpeechAnalyzer, but do not emit a late
+                        // duplicate of an already confirmed fast caption.
+                        guard self?.confirmsFromFastDictation != true else {
+                            continue
+                        }
                         let attributedText = result.text
                         let text = String(attributedText.characters)
                             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1681,15 +1871,25 @@ final class AudioTranscriptionService {
                     do {
                         for try await result in dictationPreviewTranscriber.results {
                             guard !Task.isCancelled, let self else { break }
-                            self.emitPreview(
-                                String(result.text.characters),
-                                range: result.range,
-                                isFinal: result.isFinal
-                            )
+                            let text = String(result.text.characters)
+                            if result.isFinal, self.confirmsFromFastDictation {
+                                self.confirmFastDictationCaption(
+                                    text,
+                                    range: result.range
+                                )
+                            } else {
+                                self.emitPreview(
+                                    text,
+                                    range: result.range,
+                                    isFinal: result.isFinal
+                                )
+                            }
                         }
                     } catch {
-                        // Accurate transcription remains usable if the optional
-                        // low-latency dictation stream becomes unavailable.
+                        // Fall back to the accurate stream if the low-latency
+                        // module becomes unavailable. It is already being
+                        // drained above and can resume emitting future results.
+                        self?.confirmsFromFastDictation = false
                     }
                 }
             }
@@ -1701,7 +1901,8 @@ final class AudioTranscriptionService {
                 format: inputFormat,
                 block: AudioInputTapBridge.makeHandler(
                     converter: converter,
-                    continuation: continuation
+                    continuation: continuation,
+                    recordingSink: recordingSink
                 )
             )
             tapInstalled = true
@@ -1783,6 +1984,51 @@ final class AudioTranscriptionService {
         )
     }
 
+    /// Chinese and Japanese fast mode promotes a DictationTranscriber final
+    /// range immediately. It still passes through the language-aware segmenter
+    /// so a single unusually long callback is divided into readable captions,
+    /// but it never waits for the long-form accurate stream or its quiet timer.
+    private func confirmFastDictationCaption(
+        _ rawText: String,
+        range: CMTimeRange
+    ) {
+        let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        let seconds = CMTimeGetSeconds(range.start)
+        let relativeTimestamp = seconds.isFinite ? max(0, seconds) : 0
+        let endSeconds = CMTimeGetSeconds(CMTimeRangeGetEnd(range))
+        let relativeEndTimestamp = endSeconds.isFinite
+            ? max(relativeTimestamp, endSeconds)
+            : relativeTimestamp
+        let timestamp = timelineOffset + relativeTimestamp
+        let endTimestamp = timelineOffset + relativeEndTimestamp
+        lastEmittedTimestamp = max(lastEmittedTimestamp, endTimestamp)
+
+        let remainingPreview = discardPendingPreview(
+            finalizedThrough: relativeEndTimestamp,
+            matching: text,
+            // This final and the next preview come from the same ordered
+            // Dictation stream. Their audio ranges may overlap slightly; the
+            // cross-stream watermark would otherwise swallow the next word.
+            protectsAgainstStaleCrossStreamResults: false
+        )
+        delayedCaptionFlushTask?.cancel()
+        delayedCaptionFlushTask = nil
+
+        var updates = captionSegmenter.appendFinalPhrase(
+            text,
+            timestamp: timestamp,
+            endTimestamp: endTimestamp
+        )
+        if let trailingUpdate = captionSegmenter.flushPendingIfNeeded() {
+            updates.append(trailingUpdate)
+        }
+        updates.forEach { onUpdate?($0) }
+        if let remainingPreview {
+            publishPreviewSnapshot(remainingPreview)
+        }
+    }
+
     private func publishPreviewSnapshot(
         _ snapshot: ProvisionalTranscriptAssembler.Snapshot,
         confidence: Double? = nil,
@@ -1836,12 +2082,15 @@ final class AudioTranscriptionService {
     @discardableResult
     private func discardPendingPreview(
         finalizedThrough: TimeInterval? = nil,
-        matching finalizedText: String? = nil
+        matching finalizedText: String? = nil,
+        protectsAgainstStaleCrossStreamResults: Bool = true
     ) -> ProvisionalTranscriptAssembler.Snapshot? {
         let remainingSnapshot: ProvisionalTranscriptAssembler.Snapshot?
         if let finalizedThrough {
-            accurateFinalizedThrough = max(accurateFinalizedThrough, finalizedThrough)
-            if let finalizedText {
+            if protectsAgainstStaleCrossStreamResults {
+                accurateFinalizedThrough = max(accurateFinalizedThrough, finalizedThrough)
+            }
+            if protectsAgainstStaleCrossStreamResults, let finalizedText {
                 recentAccurateFinalizations.append(
                     AccurateFinalization(
                         endTimestamp: finalizedThrough,
@@ -1924,6 +2173,8 @@ final class AudioTranscriptionService {
         resultsTask = nil
         previewResultsTask = nil
         analyzer = nil
+        recordingSink = nil
+        recordingURL = nil
         isRunning = false
         isPaused = false
         currentLanguage = nil
@@ -1988,6 +2239,8 @@ final class AudioTranscriptionService {
             currentLanguage = nil
             currentContextualStrings.removeAll(keepingCapacity: false)
             routeRequiresRestart = false
+            recordingSink = nil
+            recordingURL = nil
         }
         await AudioSessionBridge.deactivate()
     }
@@ -2011,6 +2264,7 @@ final class AudioTranscriptionService {
         resultsTask = nil
         previewResultsTask = nil
         analyzer = nil
+        recordingSink = nil
         isRunning = false
         isPaused = false
         await AudioSessionBridge.deactivate()

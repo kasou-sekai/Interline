@@ -10,6 +10,7 @@ struct SettingsView: View {
     @AppStorage("captionFontScale") private var fontScale = 0.8
     @AppStorage("aiRefinementIntensity") private var aiRefinementIntensity = 75
     @AppStorage("keepScreenAwake") private var keepScreenAwake = true
+    @AppStorage("recordSessionAudio") private var recordSessionAudio = true
     @AppStorage("showTranslationStatusIndicator") private var showStatusIndicator = true
     @AppStorage("showTranslationErrorNotifications") private var showErrorNotifications = true
     @State private var confirmClear = false
@@ -34,6 +35,16 @@ struct SettingsView: View {
                     Toggle(isOn: $keepScreenAwake) {
                         Text("Keep screen awake")
                     }
+
+                    Toggle(isOn: $recordSessionAudio) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Record conversation audio")
+                            Text("Saved as a compact AAC audio file with the transcript.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .disabled(liveController.isActive)
                 }
 
                 languagePackSection
@@ -240,9 +251,8 @@ struct SettingsView: View {
             return
         }
         do {
-            let hasActiveConversation = try modelContext
-                .fetch(FetchDescriptor<SessionRecord>())
-                .contains { $0.endedAt == nil }
+            let sessions = try modelContext.fetch(FetchDescriptor<SessionRecord>())
+            let hasActiveConversation = sessions.contains { $0.endedAt == nil }
             guard !hasActiveConversation else {
                 clearMessage = String(localized: "End the active conversation before clearing local data.")
                 return
@@ -250,6 +260,7 @@ struct SettingsView: View {
             try modelContext.delete(model: SessionRecord.self)
             try modelContext.delete(model: CaptionRecord.self)
             try modelContext.save()
+            sessions.forEach { AudioRecordingStore.remove(filename: $0.audioFilename) }
             clearMessage = String(localized: "All local conversations were cleared.")
         } catch {
             modelContext.rollback()

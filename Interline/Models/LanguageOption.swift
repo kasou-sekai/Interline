@@ -103,11 +103,22 @@ nonisolated enum LanguageOption: String, CaseIterable, Codable, Identifiable, Se
     var language: Locale.Language { locale.language }
 
     /// Chinese, Japanese, and Korean benefit from the system-dictation model's
-    /// shorter incremental hypotheses. The long-form SpeechTranscriber remains
-    /// authoritative for the final transcript in these languages.
+    /// shorter incremental hypotheses.
     var prefersIncrementalDictationPreview: Bool {
         switch self {
         case .japanese, .korean, .simplifiedChinese, .traditionalChinese:
+            true
+        default:
+            false
+        }
+    }
+
+    /// Chinese and Japanese prioritize latency: a DictationTranscriber final
+    /// result is confirmed immediately instead of waiting for the long-form
+    /// SpeechTranscriber. Korean keeps the accurate confirmation path.
+    var confirmsFromFastDictation: Bool {
+        switch self {
+        case .japanese, .simplifiedChinese, .traditionalChinese:
             true
         default:
             false

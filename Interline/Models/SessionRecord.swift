@@ -12,6 +12,7 @@ final class SessionRecord {
     var glossaryText: String
     var wasAIAvailable: Bool
     var summary: String = ""
+    var audioFilename: String?
 
     @Relationship(deleteRule: .cascade, inverse: \CaptionRecord.session)
     var captions: [CaptionRecord]
@@ -26,6 +27,7 @@ final class SessionRecord {
         glossaryText: String = "",
         wasAIAvailable: Bool = false,
         summary: String = "",
+        audioFilename: String? = nil,
         captions: [CaptionRecord] = []
     ) {
         self.id = id
@@ -37,6 +39,7 @@ final class SessionRecord {
         self.glossaryText = glossaryText
         self.wasAIAvailable = wasAIAvailable
         self.summary = summary
+        self.audioFilename = audioFilename
         self.captions = captions
     }
 
@@ -57,5 +60,10 @@ final class SessionRecord {
 
     var orderedCaptions: [CaptionRecord] {
         captions.sorted { $0.orderIndex < $1.orderIndex }
+    }
+
+    var audioURL: URL? {
+        guard let audioFilename else { return nil }
+        return AudioRecordingStore.url(for: audioFilename)
     }
 }

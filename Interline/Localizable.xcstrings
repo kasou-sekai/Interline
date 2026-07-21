@@ -252,6 +252,9 @@
         }
       }
     },
+    "Audio" : {
+
+    },
     "Audio input changed. Tap Start to reconnect." : {
       "localizations" : {
         "zh-Hans" : {
@@ -272,6 +275,9 @@
           }
         }
       }
+    },
+    "Audio playback could not start." : {
+
     },
     "Audio was interrupted by a call, Siri, or another app." : {
       "localizations" : {
@@ -548,9 +554,6 @@
         }
       }
     },
-    "Conversation" : {
-
-    },
     "Conversation error" : {
       "localizations" : {
         "zh-Hans" : {
@@ -623,6 +626,7 @@
       }
     },
     "Copied" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -631,9 +635,6 @@
           }
         }
       }
-    },
-    "Copy transcript" : {
-
     },
     "Core translation remains available without this feature." : {
       "extractionState" : "stale",
@@ -647,6 +648,7 @@
       }
     },
     "Date" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -818,6 +820,7 @@
       }
     },
     "Duration" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -970,7 +973,11 @@
     "Error notifications" : {
 
     },
+    "Export audio" : {
+
+    },
     "Export Markdown" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -979,6 +986,9 @@
           }
         }
       }
+    },
+    "Export SRT" : {
+
     },
     "Export TXT" : {
       "localizations" : {
@@ -1081,7 +1091,11 @@
         }
       }
     },
+    "Its transcript and audio will be permanently deleted from this device." : {
+
+    },
     "Its transcript will be permanently deleted from this device." : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -1180,6 +1194,7 @@
       }
     },
     "Languages" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -1526,6 +1541,9 @@
         }
       }
     },
+    "Pause audio" : {
+
+    },
     "Pause conversation" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1599,6 +1617,9 @@
         }
       }
     },
+    "Play audio" : {
+
+    },
     "Portuguese (Brazil)" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1655,6 +1676,7 @@
       }
     },
     "Private, on-device translation" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -1748,6 +1770,9 @@
           }
         }
       }
+    },
+    "Record conversation audio" : {
+
     },
     "Refine every %lld sentences or %lld words." : {
       "localizations" : {
@@ -1858,6 +1883,9 @@
         }
       }
     },
+    "Return to current sentence" : {
+
+    },
     "Return to latest captions" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1877,6 +1905,9 @@
           }
         }
       }
+    },
+    "Saved as a compact AAC audio file with the transcript." : {
+
     },
     "Search conversations" : {
       "extractionState" : "stale",
@@ -2187,6 +2218,7 @@
       }
     },
     "The complete transcript was copied to the clipboard." : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -2243,6 +2275,9 @@
 
     },
     "The model returned an invalid batch translation" : {
+
+    },
+    "The recording could not be prepared for playback." : {
 
     },
     "The refined text was not in the target language" : {
@@ -2329,6 +2364,9 @@
           }
         }
       }
+    },
+    "This recording does not contain playable audio." : {
+
     },
     "This setting requires more phone performance and may cause the device to become warm while Interline is running." : {
 
@@ -2539,6 +2577,9 @@
           }
         }
       }
+    },
+    "Unable to play audio: %@" : {
+
     },
     "Unable to recover an interrupted conversation: %@" : {
       "localizations" : {

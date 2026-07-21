@@ -65,7 +65,7 @@ struct HistorySidebar: View {
             Button("Delete", role: .destructive, action: deleteSession)
             Button("Cancel", role: .cancel) { deleteTarget = nil }
         } message: {
-            Text("Its transcript will be permanently deleted from this device.")
+            Text("Its transcript and audio will be permanently deleted from this device.")
         }
         .alert("Local data", isPresented: persistenceErrorPresented) {
             Button("OK") { persistenceError = nil }
@@ -184,9 +184,11 @@ struct HistorySidebar: View {
 
     private func deleteSession() {
         guard let deleteTarget else { return }
+        let audioFilename = deleteTarget.audioFilename
         modelContext.delete(deleteTarget)
         do {
             try modelContext.save()
+            AudioRecordingStore.remove(filename: audioFilename)
             self.deleteTarget = nil
         } catch {
             modelContext.rollback()

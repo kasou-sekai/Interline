@@ -9,6 +9,7 @@ struct RootView: View {
     @AppStorage("aiRefinementIntensity") private var aiRefinementIntensity = 75
     @AppStorage("preferredSourceLanguage") private var preferredSourceLanguage = LanguageOption.english.rawValue
     @AppStorage("preferredTargetLanguage") private var preferredTargetLanguage = LanguageOption.simplifiedChinese.rawValue
+    @AppStorage("recordSessionAudio") private var recordSessionAudio = true
     @State private var isMenuPresented = false
     @State private var showPreparation = false
     @State private var showSettings = false
@@ -194,7 +195,7 @@ struct RootView: View {
             showPreparation = true
             return
         }
-        await liveController.start(in: modelContext)
+        await liveController.start(in: modelContext, recordAudio: recordSessionAudio)
         isCheckingBeforeStart = false
     }
 }

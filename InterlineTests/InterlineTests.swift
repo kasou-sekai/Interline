@@ -356,6 +356,53 @@ struct InterlineTests {
     }
 
     @Test
+    func testSingleLongChineseAnalyzerResultIsSplitByItsAudioDuration() {
+        var segmenter = StableCaptionSegmenter(language: .simplifiedChinese)
+        let phrase = "我们挑出了四个典型的短板和大家聊一聊有两个是物理层面的两个是手机软硬件本身层面的"
+
+        var updates = segmenter.appendFinalPhrase(
+            phrase,
+            timestamp: 0,
+            endTimestamp: 7
+        )
+        if let update = segmenter.flushPendingIfNeeded() {
+            updates.append(update)
+        }
+
+        #expect(updates.count >= 3)
+        #expect(updates.map(\.text).joined() == phrase)
+        #expect(updates.allSatisfy {
+            $0.text.lazy.filter { $0.isLetter || $0.isNumber }.count >= 6
+        })
+        #expect(!updates.contains { $0.text == "的" || $0.text == "的。" })
+    }
+
+    @Test
+    func testChineseHardLimitWaitsForATinyGrammaticalEnding() {
+        var segmenter = StableCaptionSegmenter(language: .simplifiedChinese)
+        let first = "我们挑出了四个典型的短板和大家聊一聊"
+        let second = "有两个是物理层面的两个是手机软硬件本身层面"
+
+        #expect(segmenter.appendFinalPhrase(
+            first,
+            timestamp: 0,
+            endTimestamp: 0.7
+        ).isEmpty)
+        #expect(segmenter.appendFinalPhrase(
+            second,
+            timestamp: 0.75,
+            endTimestamp: 1.5
+        ).isEmpty)
+        #expect(segmenter.appendFinalPhrase(
+            "的。",
+            timestamp: 1.55,
+            endTimestamp: 1.8
+        ).isEmpty)
+
+        #expect(segmenter.flushTerminalIfNeeded()?.text == "\(first)\(second)的。")
+    }
+
+    @Test
     func testKoreanRecognitionPhrasesKeepTheirWordBoundarySpace() {
         var segmenter = StableCaptionSegmenter(language: .korean)
 
@@ -584,6 +631,34 @@ struct InterlineTests {
     }
 
     @Test
+    func testChineseLongPreviewBecomesSeveralPersistentDisplayRows() {
+        let text = "我们挑出了四个典型的短板和大家聊一聊有两个是物理层面的两个是手机软硬件本身层面的"
+        let chunks = ProvisionalDisplayChunker.chunks(
+            in: text,
+            language: .simplifiedChinese
+        )
+
+        #expect(chunks.count >= 2)
+        #expect(chunks.joined() == text)
+        #expect(chunks.allSatisfy { $0.count <= 22 })
+    }
+
+    @Test
+    func testJapanesePreviewDisplayRowsPreserveWordsAndAllText() {
+        let text = "君が持ってきた漫画をくれて知らない名前の花、今日はまだ来ないかな初めての感情を知ってしまった。"
+        let chunks = ProvisionalDisplayChunker.chunks(
+            in: text,
+            language: .japanese
+        )
+        let joined = chunks.joined()
+
+        #expect(chunks.count >= 2)
+        #expect(joined == text)
+        #expect(!chunks.contains("感"))
+        #expect(!chunks.contains("情を知ってしまった。"))
+    }
+
+    @Test
     func testJapanesePreviewWrapDoesNotSplitAWordOrOrphanItsEnding() {
         var assembler = ProvisionalTranscriptAssembler(language: .japanese)
         let text = "君が持ってきた漫画をくれて知らない名前の花、今日はまだ来ないかな初めての感情を知ってしまった。"
@@ -645,6 +720,15 @@ struct InterlineTests {
         #expect(LanguageOption.korean.prefersIncrementalDictationPreview)
         #expect(!LanguageOption.english.prefersIncrementalDictationPreview)
         #expect(!LanguageOption.french.prefersIncrementalDictationPreview)
+    }
+
+    @Test
+    func testChineseAndJapaneseConfirmFromFastDictation() {
+        #expect(LanguageOption.simplifiedChinese.confirmsFromFastDictation)
+        #expect(LanguageOption.traditionalChinese.confirmsFromFastDictation)
+        #expect(LanguageOption.japanese.confirmsFromFastDictation)
+        #expect(!LanguageOption.korean.confirmsFromFastDictation)
+        #expect(!LanguageOption.english.confirmsFromFastDictation)
     }
 
     @Test
@@ -856,6 +940,39 @@ struct InterlineTests {
 
         #expect(TranscriptExporter.plainText(for: session).contains(session.summary))
         #expect(TranscriptExporter.markdown(for: session).contains(session.summary))
+    }
+
+    @Test
+    func testSubtitleExporterUsesSRTTimestampsAndCaptionOrder() {
+        let session = SessionRecord(
+            title: "Subtitles",
+            startedAt: Date(timeIntervalSince1970: 1_000),
+            endedAt: Date(timeIntervalSince1970: 1_010),
+            sourceLanguage: .english,
+            targetLanguage: .simplifiedChinese
+        )
+        session.captions = [
+            CaptionRecord(
+                timestamp: 2.5,
+                sourceText: "Second",
+                translatedText: "第二",
+                orderIndex: 1,
+                session: session
+            ),
+            CaptionRecord(
+                timestamp: 1,
+                sourceText: "First",
+                translatedText: "第一",
+                orderIndex: 0,
+                session: session
+            )
+        ]
+
+        let srt = TranscriptExporter.subtitles(for: session)
+
+        #expect(srt.contains("00:00:01,000 --> 00:00:02,499"))
+        #expect(srt.contains("00:00:02,500 --> 00:00:10,000"))
+        #expect(srt.range(of: "First")!.lowerBound < srt.range(of: "Second")!.lowerBound)
     }
 
     @Test
