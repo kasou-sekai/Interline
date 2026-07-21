@@ -291,6 +291,16 @@
     "Apple Intelligence refinement complete" : {
 
     },
+    "Arabic" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "阿拉伯语"
+          }
+        }
+      }
+    },
     "ASR: %@" : {
 
     },
@@ -377,8 +387,15 @@
         }
       }
     },
-    "Chinese speech" : {
-
+    "Checking language packs…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在检查语言包…"
+          }
+        }
+      }
     },
     "Chinese speech model" : {
       "extractionState" : "stale",
@@ -387,6 +404,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "中文语音模型"
+          }
+        }
+      }
+    },
+    "Chinese(Simplified)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "简体中文"
+          }
+        }
+      }
+    },
+    "Chinese(Traditional)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "繁體中文"
           }
         }
       }
@@ -732,6 +769,16 @@
         }
       }
     },
+    "Download languages in Settings → Offline language packs." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请前往“设置 → 离线语言包”下载语言。"
+          }
+        }
+      }
+    },
     "Download once, then translate without an internet connection." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -753,12 +800,32 @@
         }
       }
     },
+    "Download speech languages for offline transcription. iOS manages translation assets and may retain language data after it is released." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下载语音语言包以支持离线转写。翻译资源由 iOS 管理，释放后系统仍可能保留语言数据。"
+          }
+        }
+      }
+    },
     "Download the %@ speech model first" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "请先下载%@语音模型"
+          }
+        }
+      }
+    },
+    "Downloaded speech packs enable offline transcription. Translation packs are downloaded by iOS for each language pair and can’t be deleted through the Translation framework." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已下载的语音包支持离线转写。翻译包由 iOS 按语言对下载，Translation 框架不提供删除接口。"
           }
         }
       }
@@ -801,6 +868,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "时长"
+          }
+        }
+      }
+    },
+    "Dutch" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "荷兰语"
           }
         }
       }
@@ -861,6 +938,16 @@
         }
       }
     },
+    "End the active conversation before changing language packs." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请先结束当前对话，再更改语言包。"
+          }
+        }
+      }
+    },
     "End the active conversation before clearing local data." : {
       "localizations" : {
         "zh-Hans" : {
@@ -906,9 +993,6 @@
         }
       }
     },
-    "English speech" : {
-
-    },
     "English speech model" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -919,9 +1003,6 @@
           }
         }
       }
-    },
-    "English–Chinese translation" : {
-
     },
     "English–Chinese translation models" : {
       "extractionState" : "stale",
@@ -1043,6 +1124,26 @@
         }
       }
     },
+    "iOS decides whether to retain or reclaim the released speech asset." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "由 iOS 决定保留或回收已释放的语音资源。"
+          }
+        }
+      }
+    },
+    "Italian" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "意大利语"
+          }
+        }
+      }
+    },
     "Its transcript will be permanently deleted from this device." : {
       "localizations" : {
         "zh-Hans" : {
@@ -1120,6 +1221,16 @@
         }
       }
     },
+    "Language packs" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "语言包"
+          }
+        }
+      }
+    },
     "Language pair" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -1177,6 +1288,16 @@
         }
       }
     },
+    "Live rough translation" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "实时粗译"
+          }
+        }
+      }
+    },
     "Live translation" : {
 
     },
@@ -1202,6 +1323,26 @@
     },
     "Long press to rename or delete" : {
 
+    },
+    "Manage language packs" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "管理语言包"
+          }
+        }
+      }
+    },
+    "Managed by iOS" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "由 iOS 管理"
+          }
+        }
+      }
     },
     "Measure AI refinement" : {
 
@@ -1256,6 +1397,16 @@
     "No Foundation Models request; reports the AI add-on cost only." : {
 
     },
+    "No offline speech languages are installed." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "尚未安装离线语音语言包。"
+          }
+        }
+      }
+    },
     "No transcript" : {
 
     },
@@ -1289,6 +1440,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "离线语言模型"
+          }
+        }
+      }
+    },
+    "Offline language packs" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "离线语言包"
           }
         }
       }
@@ -1508,9 +1669,6 @@
         }
       }
     },
-    "Permissions and models" : {
-
-    },
     "Permissions and required language models are ready." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -1518,6 +1676,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "权限和必需的语言模型均已就绪。"
+          }
+        }
+      }
+    },
+    "Portuguese (Brazil)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "葡萄牙语（巴西）"
           }
         }
       }
@@ -1692,6 +1860,26 @@
         }
       }
     },
+    "Release" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "释放"
+          }
+        }
+      }
+    },
+    "Release offline speech pack?" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "释放离线语音包？"
+          }
+        }
+      }
+    },
     "Rename" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1839,16 +2027,6 @@
         }
       }
     },
-    "Simplified Chinese" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "简体中文"
-          }
-        }
-      }
-    },
     "Some sentences could not be translated: %@" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1886,6 +2064,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "语音分析器错误：%@"
+          }
+        }
+      }
+    },
+    "Speech languages" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "语音语言"
+          }
+        }
+      }
+    },
+    "Speech model: %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "语音模型：%@"
           }
         }
       }
@@ -2083,16 +2281,6 @@
         }
       }
     },
-    "The English and Chinese translation models are required" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "需要下载双向中英翻译模型"
-          }
-        }
-      }
-    },
     "The glossary cannot be changed during an active conversation." : {
       "localizations" : {
         "zh-Hans" : {
@@ -2154,6 +2342,16 @@
     },
     "The refinement batch was empty" : {
 
+    },
+    "The selected translation models are required" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "需要下载所选语言的双向翻译模型"
+          }
+        }
+      }
     },
     "The slider balances translation quality, context, and on-device heat." : {
 
@@ -2384,6 +2582,16 @@
     "Translation status lights" : {
 
     },
+    "Translation: %@ → %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "翻译：%@ → %@"
+          }
+        }
+      }
+    },
     "Unable to clean up the failed conversation: %@" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2532,7 +2740,6 @@
 
     },
     "Waiting for translation" : {
-      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -2543,6 +2750,7 @@
       }
     },
     "ZH" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {

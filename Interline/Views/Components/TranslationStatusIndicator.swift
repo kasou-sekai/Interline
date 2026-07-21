@@ -14,7 +14,11 @@ struct TranslationStatusIndicator: View {
 
     private var appearance: (color: Color, label: LocalizedStringKey)? {
         switch state {
-        case .queued, .draft, .refining:
+        case .preview:
+            (.blue, "Live rough translation")
+        case .queued:
+            (.orange, "Waiting for translation")
+        case .draft, .refining:
             (.orange, "Waiting for Apple Intelligence refinement")
         case .refined:
             (.green, "Apple Intelligence refinement complete")

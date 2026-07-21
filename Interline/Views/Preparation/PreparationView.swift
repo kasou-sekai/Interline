@@ -4,6 +4,8 @@ import UIKit
 
 struct PreparationView: View {
     @Bindable var readiness: ReadinessService
+    let sourceLanguage: LanguageOption
+    let targetLanguage: LanguageOption
     var isFirstRun = false
     var onComplete: (() -> Void)?
 
@@ -59,23 +61,35 @@ struct PreparationView: View {
                 Section {
                     ReadinessLine(
                         icon: "character.bubble",
-                        title: "Chinese speech",
-                        state: readiness.chineseSpeech,
-                        actionTitle: readiness.chineseSpeech.isReady ? nil : "Download"
+                        titleText: String(localized: "Speech model: \(sourceLanguage.name)"),
+                        state: readiness.sourceSpeech,
+                        actionTitle: readiness.sourceSpeech.isReady ? nil : "Download"
                     ) {
-                        Task { await readiness.downloadSpeechModel(for: .simplifiedChinese) }
+                        Task {
+                            await readiness.downloadSpeechModel(
+                                for: sourceLanguage,
+                                source: sourceLanguage,
+                                target: targetLanguage
+                            )
+                        }
                     }
                     ReadinessLine(
                         icon: "text.bubble",
-                        title: "English speech",
-                        state: readiness.englishSpeech,
-                        actionTitle: readiness.englishSpeech.isReady ? nil : "Download"
+                        titleText: String(localized: "Speech model: \(targetLanguage.name)"),
+                        state: readiness.targetSpeech,
+                        actionTitle: readiness.targetSpeech.isReady ? nil : "Download"
                     ) {
-                        Task { await readiness.downloadSpeechModel(for: .english) }
+                        Task {
+                            await readiness.downloadSpeechModel(
+                                for: targetLanguage,
+                                source: sourceLanguage,
+                                target: targetLanguage
+                            )
+                        }
                     }
                     ReadinessLine(
                         icon: "translate",
-                        title: "English–Chinese translation",
+                        titleText: String(localized: "Translation: \(sourceLanguage.name) → \(targetLanguage.name)"),
                         state: readiness.translation,
                         actionTitle: readiness.translation.isReady ? nil : "Download"
                     ) {
@@ -137,7 +151,7 @@ struct PreparationView: View {
             } message: {
                 Text(readiness.lastError ?? String(localized: "Unknown error"))
             }
-            .task { await readiness.refresh() }
+            .task { await readiness.refresh(source: sourceLanguage, target: targetLanguage) }
         }
         .background(Color.black)
         .preferredColorScheme(.dark)
@@ -148,7 +162,7 @@ struct PreparationView: View {
                 if !(await session.isReady) {
                     try await session.prepareTranslation()
                 }
-                await readiness.markTranslationPrepared()
+                await readiness.markTranslationPrepared(source: sourceLanguage, target: targetLanguage)
             } catch {
                 readiness.lastError = error.localizedDescription
             }
@@ -171,14 +185,14 @@ struct PreparationView: View {
         isPreparingTranslation = true
         if #available(iOS 26.4, *) {
             translationConfiguration = .init(
-                source: LanguageOption.english.language,
-                target: LanguageOption.simplifiedChinese.language,
+                source: sourceLanguage.language,
+                target: targetLanguage.language,
                 preferredStrategy: .lowLatency
             )
         } else {
             translationConfiguration = .init(
-                source: LanguageOption.english.language,
-                target: LanguageOption.simplifiedChinese.language
+                source: sourceLanguage.language,
+                target: targetLanguage.language
             )
         }
     }
@@ -191,7 +205,8 @@ struct PreparationView: View {
 
 private struct ReadinessLine: View {
     let icon: String
-    let title: LocalizedStringKey
+    let title: LocalizedStringKey?
+    let titleText: String?
     let state: ReadinessState
     var actionTitle: LocalizedStringKey?
     var action: (() -> Void)?
@@ -205,6 +220,22 @@ private struct ReadinessLine: View {
     ) {
         self.icon = icon
         self.title = title
+        titleText = nil
+        self.state = state
+        self.actionTitle = actionTitle
+        self.action = action
+    }
+
+    init(
+        icon: String,
+        titleText: String,
+        state: ReadinessState,
+        actionTitle: LocalizedStringKey? = nil,
+        action: (() -> Void)? = nil
+    ) {
+        self.icon = icon
+        title = nil
+        self.titleText = titleText
         self.state = state
         self.actionTitle = actionTitle
         self.action = action
@@ -223,7 +254,15 @@ private struct ReadinessLine: View {
                     .foregroundStyle(statusColor)
             }
         } label: {
-            Label(title, systemImage: icon)
+            Label {
+                if let title {
+                    Text(title)
+                } else {
+                    Text(titleText ?? "")
+                }
+            } icon: {
+                Image(systemName: icon)
+            }
         }
     }
 

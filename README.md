@@ -1,13 +1,13 @@
 # Interline｜并语
 
-Interline 是一个面向 iPhone / iPad 的长时间设备端双语字幕 MVP。当前版本以英语与简体中文互译为验收范围，最低系统为 iOS / iPadOS 26。
+Interline 是一个面向 iPhone / iPad 的长时间设备端双语字幕 MVP。支持语言以设备上可下载的 Apple 语音与翻译模型为准，最低系统为 iOS / iPadOS 26。
 
 ## 已实现
 
 - `AVAudioEngine` 持续采集麦克风，不写入原始录音文件。
-- `SpeechAnalyzer` + `SpeechTranscriber` 输出临时和稳定识别结果。
+- `SpeechAnalyzer` + `SpeechTranscriber` 输出临时和稳定识别结果；中日韩优先使用低延迟 `DictationTranscriber` 作为仅显示的增量预览。
 - 稳定语句立即写入 SwiftData，避免长会话结束前的数据丢失。
-- `TranslationSession` 使用低延迟策略持续更新未完整句的粗译，过期结果会自动丢弃。
+- `TranslationSession` 使用低延迟策略节流翻译未定句并实时显示可替换的粗译；稳定句优先进入正式翻译，过期粗译自动丢弃。
 - 句子稳定后才交给 Foundation Models；每个修正任务携带当前句、粗译、最近 5 句原译文和术语。
 - 初译与 AI 修正使用两条独立串行队列，AI 不阻塞后续语句初译或语音识别。
 - AI 不可用时保留初译，并标记“未经 AI 上下文修正”。没有云端翻译降级。

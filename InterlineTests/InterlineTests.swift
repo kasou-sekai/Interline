@@ -6,6 +6,24 @@ import Testing
 @MainActor
 struct InterlineTests {
     @Test
+    func testLanguagePickerOptionsIncludeAllSupportedLanguagesInAlphabeticalOrder() {
+        #expect(LanguageOption.alphabeticallySorted.map(\.rawValue) == [
+            "ar-SA",
+            "zh-Hans",
+            "zh-Hant",
+            "nl-NL",
+            "en-US",
+            "fr-FR",
+            "de-DE",
+            "it-IT",
+            "ja-JP",
+            "ko-KR",
+            "pt-BR",
+            "es-ES"
+        ])
+    }
+
+    @Test
     func testStableCaptionSegmenterCombinesShortPhrasesUntilSentenceEnd() {
         var segmenter = StableCaptionSegmenter()
 
@@ -134,6 +152,381 @@ struct InterlineTests {
         #expect(segmenter.appendFinalPhrase(longClause, timestamp: 0, endTimestamp: 19.5).isEmpty)
         #expect(segmenter.appendFinalPhrase("ends.", timestamp: 19.6, endTimestamp: 20).map(\.text)
             == ["\(longClause) ends."])
+    }
+
+    @Test
+    func testChineseFinalPhrasesUseQuietWindowInsteadOfEnglishSentenceHeuristics() {
+        var segmenter = StableCaptionSegmenter(language: .simplifiedChinese)
+
+        let updates = segmenter.appendFinalPhrase(
+            "我们今天讨论离线字幕的速度",
+            timestamp: 0,
+            endTimestamp: 1.2
+        )
+
+        #expect(updates.isEmpty)
+        #expect(segmenter.hasTerminalAwaitingConfirmation)
+        #expect(segmenter.flushTerminalIfNeeded()?.text == "我们今天讨论离线字幕的速度")
+    }
+
+    @Test
+    func testJapaneseFinalPhrasesUseQuietWindowInsteadOfEnglishSentenceHeuristics() {
+        var segmenter = StableCaptionSegmenter(language: .japanese)
+
+        let updates = segmenter.appendFinalPhrase(
+            "今日は字幕の速度について話します",
+            timestamp: 0,
+            endTimestamp: 1.2
+        )
+
+        #expect(updates.isEmpty)
+        #expect(segmenter.hasTerminalAwaitingConfirmation)
+        #expect(segmenter.flushTerminalIfNeeded()?.text == "今日は字幕の速度について話します")
+    }
+
+    @Test
+    func testShortJapaneseFinalTokenStaysBufferedUntilItCanFormACaption() {
+        var segmenter = StableCaptionSegmenter(language: .japanese)
+
+        #expect(segmenter.appendFinalPhrase("はい", timestamp: 0, endTimestamp: 0.1).isEmpty)
+        #expect(!segmenter.hasTerminalAwaitingConfirmation)
+        var updates = segmenter.appendFinalPhrase(
+            "、この塗装は事故機の塗装ではありません。",
+            timestamp: 0.2,
+            endTimestamp: 1.5
+        )
+        if let update = segmenter.flushTerminalIfNeeded() {
+            updates.append(update)
+        }
+
+        #expect(updates.map(\.text) == ["はい、この塗装は事故機の塗装ではありません。"])
+    }
+
+    @Test
+    func testShortCJKFinalHasABoundedQuietWindow() {
+        var segmenter = StableCaptionSegmenter(language: .simplifiedChinese)
+
+        #expect(segmenter.appendFinalPhrase(
+            "你好",
+            timestamp: 0,
+            endTimestamp: 0.3
+        ).isEmpty)
+        #expect(!segmenter.hasTerminalAwaitingConfirmation)
+        #expect(segmenter.pendingConfirmationGrace != nil)
+        #expect(segmenter.flushPendingIfNeeded()?.text == "你好")
+    }
+
+    @Test
+    func testJapaneseKeepsANaturalSentenceWholeBelowItsHardReadingLimit() {
+        var segmenter = StableCaptionSegmenter(language: .japanese)
+        let sentence = "ラミア航空二九三三はボリビアからコロンビアのリオネグロへ飛行します。"
+
+        var updates = segmenter.appendFinalPhrase(
+            sentence,
+            timestamp: 0,
+            endTimestamp: 3
+        )
+        if let update = segmenter.flushTerminalIfNeeded() {
+            updates.append(update)
+        }
+
+        #expect(updates.map(\.text) == [sentence])
+    }
+
+    @Test
+    func testLongChineseSentencePrefersNativeClausePunctuationWhenItMustSplit() {
+        var segmenter = StableCaptionSegmenter(language: .simplifiedChinese)
+        let sentence = "我们先检查实时识别的稳定性，然后根据语言特点调整词语边界，最后再验证每一个完整句子的显示效果。"
+
+        var updates = segmenter.appendFinalPhrase(sentence, timestamp: 0, endTimestamp: 5)
+        if let update = segmenter.flushTerminalIfNeeded() {
+            updates.append(update)
+        }
+
+        #expect(updates.count >= 2)
+        #expect(updates.dropLast().allSatisfy { $0.text.last == "，" })
+        #expect(updates.map(\.text).joined() == sentence)
+    }
+
+    @Test
+    func testKoreanRecognitionPhrasesKeepTheirWordBoundarySpace() {
+        var segmenter = StableCaptionSegmenter(language: .korean)
+
+        #expect(segmenter.appendFinalPhrase(
+            "오늘은 자막 품질을",
+            timestamp: 0,
+            endTimestamp: 0.8
+        ).isEmpty)
+        #expect(segmenter.appendFinalPhrase(
+            "개선하고 있습니다",
+            timestamp: 0.85,
+            endTimestamp: 1.5
+        ).isEmpty)
+
+        #expect(segmenter.flushTerminalIfNeeded()?.text == "오늘은 자막 품질을 개선하고 있습니다")
+    }
+
+    @Test
+    func testArabicRecognitionPhrasesKeepTheirWordBoundarySpace() {
+        var segmenter = StableCaptionSegmenter(language: .arabic)
+
+        #expect(segmenter.appendFinalPhrase(
+            "نحن نحسن عرض",
+            timestamp: 0,
+            endTimestamp: 0.8
+        ).isEmpty)
+        #expect(segmenter.appendFinalPhrase(
+            "النص العربي الآن",
+            timestamp: 0.85,
+            endTimestamp: 1.5
+        ).isEmpty)
+
+        #expect(segmenter.flushTerminalIfNeeded()?.text == "نحن نحسن عرض النص العربي الآن")
+    }
+
+    @Test
+    func testChineseTerminalPunctuationSeparatesConsecutiveRecognizerResults() {
+        var segmenter = StableCaptionSegmenter(language: .simplifiedChinese)
+
+        #expect(segmenter.appendFinalPhrase(
+            "这是第一句话。",
+            timestamp: 0,
+            endTimestamp: 0.8
+        ).isEmpty)
+        let updates = segmenter.appendFinalPhrase(
+            "这是第二句话。",
+            timestamp: 0.85,
+            endTimestamp: 1.6
+        )
+
+        #expect(updates.map(\.text) == ["这是第一句话。"])
+        #expect(segmenter.flushTerminalIfNeeded()?.text == "这是第二句话。")
+    }
+
+    @Test
+    func testFrenchSentenceTokenizerDoesNotSplitAfterAnAbbreviation() {
+        var segmenter = StableCaptionSegmenter(language: .french)
+
+        var updates = segmenter.appendFinalPhrase(
+            "Nous parlons avec M. Dupont. Il arrive demain.",
+            timestamp: 0,
+            endTimestamp: 3
+        )
+        if let update = segmenter.flushTerminalIfNeeded() {
+            updates.append(update)
+        }
+
+        #expect(updates.map(\.text) == [
+            "Nous parlons avec M. Dupont.",
+            "Il arrive demain."
+        ])
+    }
+
+    @Test
+    func testFrenchApostropheDoesNotGainASpaceAcrossRecognitionPhrases() {
+        var segmenter = StableCaptionSegmenter(language: .french)
+
+        #expect(segmenter.appendFinalPhrase(
+            "C’est l’",
+            timestamp: 0,
+            endTimestamp: 0.4
+        ).isEmpty)
+        #expect(segmenter.appendFinalPhrase(
+            "heure de commencer.",
+            timestamp: 0.45,
+            endTimestamp: 1.2
+        ).isEmpty)
+
+        #expect(segmenter.flushTerminalIfNeeded()?.text == "C’est l’heure de commencer.")
+    }
+
+    @Test
+    func testProvisionalCaptionIncludesBufferedFinalPrefix() {
+        var segmenter = StableCaptionSegmenter(language: .simplifiedChinese)
+        #expect(segmenter.appendFinalPhrase(
+            "我们今天讨论",
+            timestamp: 0,
+            endTimestamp: 0.8
+        ).isEmpty)
+        let provisional = TranscriptionUpdate(
+            segmentKey: 900,
+            timestamp: 0.9,
+            text: "字幕质量",
+            isFinal: false
+        )
+
+        let combined = segmenter.includingPendingPrefix(in: provisional)
+        #expect(combined.text == "我们今天讨论字幕质量")
+        #expect(combined.timestamp == 0)
+    }
+
+    @Test
+    func testProvisionalCJKCaptionPublishesTheFirstFastHypothesis() {
+        var stabilizer = ProvisionalCaptionStabilizer(language: .japanese)
+        let agreed = "ラミア航空二九三三は"
+
+        let firstPreview = stabilizer.append(
+            agreed,
+            timestamp: 1,
+            confidence: nil,
+            alternatives: []
+        )
+        #expect(firstPreview?.text == agreed)
+        let preview = stabilizer.append(
+            "\(agreed)ボリビアから飛行します",
+            timestamp: 1,
+            confidence: 0.9,
+            alternatives: []
+        )
+
+        #expect(preview?.text == "\(agreed)ボリビアから飛行します")
+        #expect(preview?.isFinal == false)
+    }
+
+    @Test
+    func testJapanesePreviewAssemblerKeepsFinalizedPrefixAcrossAudioRanges() {
+        var assembler = ProvisionalTranscriptAssembler(language: .japanese)
+
+        #expect(assembler.append(
+            "今日は",
+            timestamp: 0,
+            endTimestamp: 0.8,
+            isFinal: true
+        )?.text == "今日は")
+        #expect(assembler.append(
+            "良い天気です",
+            timestamp: 0.82,
+            endTimestamp: 1.8,
+            isFinal: false
+        )?.text == "今日は良い天気です")
+
+        let remaining = assembler.advanceFinalizedThrough(0.8)
+        #expect(remaining?.text == "良い天気です")
+        #expect(remaining?.timestamp == 0.82)
+    }
+
+    @Test
+    func testChinesePreviewAssemblerWrapsWithoutDroppingText() {
+        var assembler = ProvisionalTranscriptAssembler(language: .simplifiedChinese)
+        let text = "我们正在测试一段持续增长的中文实时字幕确保它不会挤成难以阅读的一大块文字"
+
+        let snapshot = assembler.append(
+            text,
+            timestamp: 0,
+            endTimestamp: 3,
+            isFinal: false
+        )
+
+        #expect(snapshot?.text.contains("\n") == true)
+        #expect(snapshot?.text.replacingOccurrences(of: "\n", with: "") == text)
+    }
+
+    @Test
+    func testChineseStableCaptionFlushesAtPreferredLengthBeforeAppendingMore() {
+        var segmenter = StableCaptionSegmenter(language: .simplifiedChinese)
+        let first = "我们今天讨论实时字幕应该更快地显示并及时完成精确分句"
+
+        #expect(segmenter.appendFinalPhrase(
+            first,
+            timestamp: 0,
+            endTimestamp: 2
+        ).isEmpty)
+        let updates = segmenter.appendFinalPhrase(
+            "接下来继续测试新的内容",
+            timestamp: 2.05,
+            endTimestamp: 3
+        )
+
+        #expect(updates.map(\.text) == [first])
+        #expect(segmenter.flushPendingIfNeeded()?.text == "接下来继续测试新的内容")
+    }
+
+    @Test
+    func testSingleChineseWordAppearsWithoutWaitingForAgreement() {
+        var stabilizer = ProvisionalCaptionStabilizer(language: .simplifiedChinese)
+
+        let preview = stabilizer.append(
+            "你好",
+            timestamp: 0,
+            confidence: nil,
+            alternatives: []
+        )
+
+        #expect(preview?.text == "你好")
+        #expect(preview?.isFinal == false)
+    }
+
+    @Test
+    func testCJKLanguagesSelectIncrementalDictationPreview() {
+        #expect(LanguageOption.simplifiedChinese.prefersIncrementalDictationPreview)
+        #expect(LanguageOption.traditionalChinese.prefersIncrementalDictationPreview)
+        #expect(LanguageOption.japanese.prefersIncrementalDictationPreview)
+        #expect(LanguageOption.korean.prefersIncrementalDictationPreview)
+        #expect(!LanguageOption.english.prefersIncrementalDictationPreview)
+        #expect(!LanguageOption.french.prefersIncrementalDictationPreview)
+    }
+
+    @Test
+    func testProvisionalTranslationPolicyStartsQuicklyAndThenThrottles() {
+        let now = Date(timeIntervalSince1970: 100)
+
+        #expect(!ProvisionalTranslationPolicy.isReady("你"))
+        #expect(ProvisionalTranslationPolicy.isReady("你好"))
+        #expect(ProvisionalTranslationPolicy.isReady("hello"))
+        #expect(ProvisionalTranslationPolicy.delayMilliseconds(
+            lastEnqueue: nil,
+            now: now
+        ) == 180)
+
+        let throttledDelay = ProvisionalTranslationPolicy.delayMilliseconds(
+            lastEnqueue: now.addingTimeInterval(-0.2),
+            now: now
+        )
+        #expect((249...250).contains(throttledDelay))
+        #expect(ProvisionalTranslationPolicy.delayMilliseconds(
+            lastEnqueue: now.addingTimeInterval(-1),
+            now: now
+        ) == 0)
+    }
+
+    @Test
+    func testProvisionalCaptionDoesNotPublishAPartialSpaceDelimitedWord() {
+        var stabilizer = ProvisionalCaptionStabilizer(language: .french)
+
+        #expect(stabilizer.append(
+            "bonjour tout le mon",
+            timestamp: 1,
+            confidence: nil,
+            alternatives: []
+        ) == nil)
+        let preview = stabilizer.append(
+            "bonjour tout le monde entier",
+            timestamp: 1,
+            confidence: nil,
+            alternatives: []
+        )
+
+        #expect(preview?.text == "bonjour tout le")
+    }
+
+    @Test
+    func testProvisionalCaptionHandlesAHypothesisThatShortensInsideAWord() {
+        var stabilizer = ProvisionalCaptionStabilizer(language: .french)
+
+        #expect(stabilizer.append(
+            "bonjour tout le monde",
+            timestamp: 1,
+            confidence: nil,
+            alternatives: []
+        ) == nil)
+        let preview = stabilizer.append(
+            "bonjour tout le mon",
+            timestamp: 1,
+            confidence: nil,
+            alternatives: []
+        )
+
+        #expect(preview?.text == "bonjour tout le")
     }
 
     @Test

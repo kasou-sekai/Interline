@@ -373,12 +373,13 @@ actor ContextualTranslationRefiner {
     nonisolated private static func targetStyleInstructions(
         for targetLanguage: LanguageOption
     ) -> String {
-        guard targetLanguage == .simplifiedChinese else {
+        guard targetLanguage == .simplifiedChinese || targetLanguage == .traditionalChinese else {
             return "(No target-language-specific style rules.)"
         }
+        let scriptName = targetLanguage == .traditionalChinese ? "Traditional" : "Simplified"
         return """
         CHINESE_OUTPUT_RULES:
-        - Write concise, idiomatic Simplified Chinese. Do not mirror English word order or keep English pronoun structure when natural Chinese would not.
+        - Write concise, idiomatic \(scriptName) Chinese. Do not mirror English word order or keep English pronoun structure when natural Chinese would not.
         - When an English pronoun, demonstrative, or “it” has one clear antecedent in the supplied context, state that established entity, role, group, object, or concept explicitly instead of using an ambiguous third-person pronoun.
         - Do not invent an antecedent when the context is genuinely ambiguous. In that case use the least committal natural Chinese wording.
         - Preserve quantities, dates, timing, percentages, measurements, and identifiers exactly. Write all numbers with Arabic digits rather than Chinese number characters.
@@ -417,10 +418,11 @@ actor ContextualTranslationRefiner {
             // Permit a Chinese proper name only when the system draft already
             // contained it; newly introduced Han text indicates wrong-language output.
             return resultHanCount <= max(draftHanCount, 1)
-        case .simplifiedChinese:
+        case .simplifiedChinese, .traditionalChinese:
             // A Chinese draft becoming entirely non-Chinese is the inverse failure.
             return draftHanCount < 2 || resultHanCount > 0
-        case .japanese, .korean, .french, .spanish, .german:
+        case .arabic, .brazilianPortuguese, .dutch, .french, .german,
+             .italian, .japanese, .korean, .spanish:
             return true
         }
     }
@@ -520,13 +522,18 @@ actor ContextualTranslationRefiner {
 private extension LanguageOption {
     nonisolated var modelLanguageName: String {
         switch self {
-        case .simplifiedChinese: "Simplified Chinese"
+        case .arabic: "Arabic"
+        case .brazilianPortuguese: "Brazilian Portuguese"
+        case .dutch: "Dutch"
         case .english: "English"
+        case .french: "French"
+        case .german: "German"
+        case .italian: "Italian"
         case .japanese: "Japanese"
         case .korean: "Korean"
-        case .french: "French"
+        case .simplifiedChinese: "Simplified Chinese"
+        case .traditionalChinese: "Traditional Chinese"
         case .spanish: "Spanish"
-        case .german: "German"
         }
     }
 }

@@ -1,6 +1,7 @@
 @preconcurrency import AVFoundation
 import CoreMedia
 import Foundation
+import NaturalLanguage
 import Speech
 
 nonisolated struct TranscriptionUpdate: Sendable {
@@ -33,11 +34,413 @@ nonisolated struct TranscriptionUpdate: Sendable {
     }
 }
 
+/// Reading and stability thresholds need to follow the writing system rather
+/// than treating every locale as space-delimited English. The values are soft
+/// UI limits; sentence punctuation and recognizer wording always win.
+nonisolated private struct CaptionLanguageProfile: Sendable {
+    let insertsSpacesBetweenPhrases: Bool
+    let previewMinimumTokens: Int
+    let previewMinimumCharacters: Int
+    let finalMinimumTokens: Int
+    let finalMinimumCharacters: Int
+    let preferredWords: Int
+    let hardMaximumWords: Int
+    let preferredCharacters: Int
+    let hardMaximumCharacters: Int
+    let pauseBoundary: TimeInterval
+    let confirmationMilliseconds: Int64
+
+    static func profile(for language: LanguageOption) -> Self {
+        switch language {
+        case .simplifiedChinese, .traditionalChinese:
+            Self(
+                insertsSpacesBetweenPhrases: false,
+                previewMinimumTokens: 3,
+                previewMinimumCharacters: 6,
+                finalMinimumTokens: 3,
+                finalMinimumCharacters: 6,
+                preferredWords: .max,
+                hardMaximumWords: .max,
+                preferredCharacters: 24,
+                hardMaximumCharacters: 38,
+                pauseBoundary: 0.70,
+                confirmationMilliseconds: 400
+            )
+        case .japanese:
+            Self(
+                insertsSpacesBetweenPhrases: false,
+                previewMinimumTokens: 3,
+                previewMinimumCharacters: 6,
+                finalMinimumTokens: 3,
+                finalMinimumCharacters: 6,
+                preferredWords: .max,
+                hardMaximumWords: .max,
+                preferredCharacters: 26,
+                hardMaximumCharacters: 42,
+                pauseBoundary: 0.75,
+                confirmationMilliseconds: 450
+            )
+        case .korean:
+            Self(
+                insertsSpacesBetweenPhrases: true,
+                previewMinimumTokens: 3,
+                previewMinimumCharacters: 8,
+                finalMinimumTokens: 3,
+                finalMinimumCharacters: 8,
+                preferredWords: 10,
+                hardMaximumWords: 18,
+                preferredCharacters: 36,
+                hardMaximumCharacters: 64,
+                pauseBoundary: 0.80,
+                confirmationMilliseconds: 500
+            )
+        case .arabic:
+            Self(
+                insertsSpacesBetweenPhrases: true,
+                previewMinimumTokens: 3,
+                previewMinimumCharacters: 10,
+                finalMinimumTokens: 3,
+                finalMinimumCharacters: 8,
+                preferredWords: 10,
+                hardMaximumWords: 18,
+                preferredCharacters: 58,
+                hardMaximumCharacters: 100,
+                pauseBoundary: 0.90,
+                confirmationMilliseconds: 750
+            )
+        case .english:
+            Self(
+                insertsSpacesBetweenPhrases: true,
+                previewMinimumTokens: 3,
+                previewMinimumCharacters: 8,
+                finalMinimumTokens: 3,
+                finalMinimumCharacters: 8,
+                preferredWords: 42,
+                hardMaximumWords: 75,
+                preferredCharacters: 180,
+                hardMaximumCharacters: 600,
+                pauseBoundary: 0.85,
+                confirmationMilliseconds: 750
+            )
+        case .brazilianPortuguese, .dutch, .french, .german, .italian, .spanish:
+            Self(
+                insertsSpacesBetweenPhrases: true,
+                previewMinimumTokens: 3,
+                previewMinimumCharacters: 8,
+                finalMinimumTokens: 3,
+                finalMinimumCharacters: 8,
+                preferredWords: 12,
+                hardMaximumWords: 22,
+                preferredCharacters: 72,
+                hardMaximumCharacters: 128,
+                pauseBoundary: 0.85,
+                confirmationMilliseconds: 750
+            )
+        }
+    }
+}
+
+/// Keeps the gray, in-progress line responsive without confusing it with a
+/// final transcript. CJK scripts show each fast hypothesis immediately; other
+/// scripts commit only the whole-word prefix on which two hypotheses agree.
+/// This is display-only: accurate final results remain the source of truth.
+nonisolated struct ProvisionalCaptionStabilizer: Sendable {
+    private let language: LanguageOption
+    private let profile: CaptionLanguageProfile
+    private var previousHypothesis = ""
+    private var previousTimestamp: TimeInterval?
+    private var lastPublished = ""
+
+    init(language: LanguageOption = .english) {
+        self.language = language
+        self.profile = .profile(for: language)
+    }
+
+    mutating func append(
+        _ text: String,
+        timestamp: TimeInterval,
+        confidence: Double?,
+        alternatives: [String]
+    ) -> TranscriptionUpdate? {
+        let hypothesis = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !hypothesis.isEmpty else { return nil }
+
+        // A material range jump begins a new recognizer hypothesis. Waiting for
+        // its next revision is preferable to displaying a one-word fragment.
+        if let previousTimestamp,
+           abs(timestamp - previousTimestamp) > 1.25 {
+            previousHypothesis = ""
+            lastPublished = ""
+        }
+        previousTimestamp = timestamp
+        defer { previousHypothesis = hypothesis }
+
+        // CJK recognizers already deliver revisions as complete grapheme-based
+        // text. Showing the first fast hypothesis gives word-by-word feedback;
+        // it is safe because this row is explicitly provisional and is never
+        // persisted or translated. Accurate results still own final captions.
+        if Self.prefersImmediatePreview(language) {
+            guard hypothesis != lastPublished else { return nil }
+            lastPublished = hypothesis
+            return TranscriptionUpdate(
+                segmentKey: Int64((timestamp * 1_000).rounded()),
+                timestamp: timestamp,
+                text: hypothesis,
+                isFinal: false,
+                confidence: confidence,
+                alternatives: alternatives
+            )
+        }
+
+        guard !previousHypothesis.isEmpty else { return nil }
+        let agreedPrefix = Self.stableLinguisticPrefix(
+            previousHypothesis,
+            hypothesis,
+            language: language
+        )
+        guard Self.isReadablePreview(agreedPrefix, language: language, profile: profile),
+              agreedPrefix != lastPublished else {
+            return nil
+        }
+        lastPublished = agreedPrefix
+        return TranscriptionUpdate(
+            segmentKey: Int64((timestamp * 1_000).rounded()),
+            timestamp: timestamp,
+            text: agreedPrefix,
+            isFinal: false,
+            confidence: confidence,
+            alternatives: alternatives
+        )
+    }
+
+    mutating func reset() {
+        previousHypothesis = ""
+        previousTimestamp = nil
+        lastPublished = ""
+    }
+
+    private static func prefersImmediatePreview(_ language: LanguageOption) -> Bool {
+        switch language {
+        case .japanese, .korean, .simplifiedChinese, .traditionalChinese:
+            true
+        default:
+            false
+        }
+    }
+
+    private static func stableLinguisticPrefix(
+        _ lhs: String,
+        _ rhs: String,
+        language: LanguageOption
+    ) -> String {
+        var left = lhs.startIndex
+        var right = rhs.startIndex
+        while left < lhs.endIndex,
+              right < rhs.endIndex,
+              lhs[left] == rhs[right] {
+            lhs.formIndex(after: &left)
+            rhs.formIndex(after: &right)
+        }
+
+        // A character prefix can finish in the middle of a Chinese/Japanese
+        // word or in a partially revised Arabic/European word. Commit only the
+        // complete semantic tokens wholly contained in the agreed range.
+        let tokenizer = NLTokenizer(unit: .word)
+        tokenizer.setLanguage(NLLanguage(rawValue: language.rawValue))
+        tokenizer.string = rhs
+        let tokenRanges = tokenizer.tokens(for: rhs.startIndex..<right)
+        var stableTokenRanges = tokenRanges
+        let profile = CaptionLanguageProfile.profile(for: language)
+        let lhsContinuesWord = left < lhs.endIndex
+            && (lhs[left].isLetter || lhs[left].isNumber)
+        let rhsContinuesWord = right < rhs.endIndex
+            && (rhs[right].isLetter || rhs[right].isNumber)
+        if profile.insertsSpacesBetweenPhrases,
+           !stableTokenRanges.isEmpty,
+           right > rhs.startIndex,
+           rhs[rhs.index(before: right)].isLetter || rhs[rhs.index(before: right)].isNumber,
+           lhsContinuesWord || rhsContinuesWord {
+            // In space-delimited scripts a recognizer commonly extends its
+            // last partial token ("mon" -> "monde"). Do not publish that token
+            // merely because the earlier hypothesis ended there.
+            stableTokenRanges.removeLast()
+        }
+        guard let end = stableTokenRanges.last?.upperBound else { return "" }
+        return String(rhs[..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func isReadablePreview(
+        _ text: String,
+        language: LanguageOption,
+        profile: CaptionLanguageProfile
+    ) -> Bool {
+        let meaningfulCharacters = text.filter { $0.isLetter || $0.isNumber }.count
+        let tokenizer = NLTokenizer(unit: .word)
+        tokenizer.setLanguage(NLLanguage(rawValue: language.rawValue))
+        tokenizer.string = text
+        let tokenCount = tokenizer.tokens(for: text.startIndex..<text.endIndex).count
+        return tokenCount >= profile.previewMinimumTokens
+            && meaningfulCharacters >= profile.previewMinimumCharacters
+    }
+}
+
+/// Reconstructs the fast transcriber's ordered result stream. Dictation emits
+/// finalized phrases followed by a new volatile range; treating every callback
+/// as a replacement makes Japanese text appear to lose the previous phrase.
+/// This assembler retains finalized preview ranges until the accurate
+/// SpeechTranscriber has caught up to them.
+nonisolated struct ProvisionalTranscriptAssembler: Sendable {
+    struct Snapshot: Equatable, Sendable {
+        let timestamp: TimeInterval
+        let endTimestamp: TimeInterval
+        let text: String
+    }
+
+    private struct Segment: Sendable {
+        let timestamp: TimeInterval
+        let endTimestamp: TimeInterval
+        let text: String
+    }
+
+    private let language: LanguageOption
+    private var finalizedSegments: [Segment] = []
+    private var volatileSegment: Segment?
+
+    init(language: LanguageOption = .english) {
+        self.language = language
+    }
+
+    mutating func append(
+        _ text: String,
+        timestamp: TimeInterval,
+        endTimestamp: TimeInterval,
+        isFinal: Bool
+    ) -> Snapshot? {
+        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return snapshot }
+        let segment = Segment(
+            timestamp: timestamp,
+            endTimestamp: max(timestamp, endTimestamp),
+            text: cleaned
+        )
+
+        if isFinal {
+            finalizedSegments.removeAll {
+                abs($0.timestamp - segment.timestamp) < 0.05
+            }
+            finalizedSegments.append(segment)
+            finalizedSegments.sort { $0.timestamp < $1.timestamp }
+            if let volatileSegment,
+               volatileSegment.endTimestamp <= segment.endTimestamp + 0.05 {
+                self.volatileSegment = nil
+            }
+        } else {
+            volatileSegment = segment
+        }
+        return snapshot
+    }
+
+    mutating func advanceFinalizedThrough(_ timestamp: TimeInterval) -> Snapshot? {
+        finalizedSegments.removeAll { $0.endTimestamp <= timestamp + 0.03 }
+        if let volatileSegment,
+           volatileSegment.endTimestamp <= timestamp + 0.03 {
+            self.volatileSegment = nil
+        }
+        return snapshot
+    }
+
+    mutating func reset() {
+        finalizedSegments.removeAll(keepingCapacity: false)
+        volatileSegment = nil
+    }
+
+    var snapshot: Snapshot? {
+        let segments = (finalizedSegments + [volatileSegment].compactMap { $0 })
+            .sorted { $0.timestamp < $1.timestamp }
+        guard let first = segments.first, let last = segments.last else { return nil }
+
+        var combined = ""
+        for segment in segments {
+            if segment.text.hasPrefix(combined) {
+                combined = segment.text
+            } else if !combined.hasSuffix(segment.text) {
+                combined = Self.join(combined, segment.text, language: language)
+            }
+        }
+        guard !combined.isEmpty else { return nil }
+        return Snapshot(
+            timestamp: first.timestamp,
+            endTimestamp: last.endTimestamp,
+            text: Self.formattedForLiveDisplay(combined, language: language)
+        )
+    }
+
+    private static func join(
+        _ lhs: String,
+        _ rhs: String,
+        language: LanguageOption
+    ) -> String {
+        guard !lhs.isEmpty else { return rhs }
+        guard let last = lhs.last, let first = rhs.first else { return lhs + rhs }
+        let noSpaceBefore: Set<Character> = [
+            ",", ".", ";", ":", "!", "?", "。", "，", "、", "；", "：", "！", "？"
+        ]
+        if noSpaceBefore.contains(first) { return lhs + rhs }
+        switch language {
+        case .simplifiedChinese, .traditionalChinese, .japanese:
+            let joinsASCIIWords = last.isASCII && first.isASCII
+                && (last.isLetter || last.isNumber)
+                && (first.isLetter || first.isNumber)
+            return joinsASCIIWords ? "\(lhs) \(rhs)" : lhs + rhs
+        default:
+            return "\(lhs) \(rhs)"
+        }
+    }
+
+    private static func formattedForLiveDisplay(
+        _ text: String,
+        language: LanguageOption
+    ) -> String {
+        let maximumLineCharacters: Int
+        switch language {
+        case .simplifiedChinese, .traditionalChinese: maximumLineCharacters = 22
+        case .japanese: maximumLineCharacters = 24
+        case .korean: maximumLineCharacters = 34
+        default: return text
+        }
+
+        let naturalBreaks: Set<Character> = [
+            ",", ".", ";", ":", "!", "?", "。", "，", "、", "；", "：", "！", "？"
+        ]
+        var lines: [String] = []
+        var line = ""
+        for character in text {
+            if character == "\n" {
+                if !line.isEmpty { lines.append(line) }
+                line = ""
+                continue
+            }
+            line.append(character)
+            let hasNaturalBreak = naturalBreaks.contains(character)
+                && line.count >= maximumLineCharacters / 2
+            if line.count >= maximumLineCharacters || hasNaturalBreak {
+                lines.append(line)
+                line = ""
+            }
+        }
+        if !line.isEmpty { lines.append(line) }
+        return lines.joined(separator: "\n")
+    }
+}
+
 /// SpeechTranscriber finalizes acoustically convenient phrases, which can be as
 /// short as one or two words. Keep that low-latency behavior internally, then
 /// combine adjacent final phrases into captions that better match how people
-/// read a sentence. This is deliberately text- and timing-based: it never
-/// changes the recognizer's wording or invents punctuation.
+/// read a sentence. Every language buffers recognizer-final fragments briefly:
+/// a final result is an acoustic boundary, not necessarily a readable caption.
+/// Language-aware word boundaries and reading limits prevent both one-word
+/// captions and a late, full-paragraph jump. This never changes the
+/// recognizer's wording or invents punctuation.
 nonisolated struct StableCaptionSegmenter: Sendable {
     private struct PendingCaption: Sendable {
         let timestamp: TimeInterval
@@ -49,7 +452,6 @@ nonisolated struct StableCaptionSegmenter: Sendable {
         var alternatives: [String]
     }
 
-    private static let pauseBoundary: TimeInterval = 0.85
     // The earlier 14-second / 42-word caps split normal broadcast sentences
     // such as "...what is the world of / work they will step into?". A caption
     // may now grow to a full spoken sentence before a safety cap applies.
@@ -58,11 +460,36 @@ nonisolated struct StableCaptionSegmenter: Sendable {
     /// Hold recognizer-provided terminal punctuation briefly. This is enough to
     /// catch "offload the data. / analysis to..." without meaningfully delaying
     /// a real completed sentence.
-    static let terminalConfirmationGrace: Duration = .milliseconds(750)
-    private static let terminalCharacters: Set<Character> = [".", "!", "?", "。", "！", "？"]
+    private static let terminalCharacters: Set<Character> = [".", "!", "?", "。", "！", "？", "؟"]
     private static let closingCharacters: Set<Character> = ["\"", "'", "”", "’", ")", "]", "}", "》", "〉", "】"]
+    private static let clauseCharacters: Set<Character> = [
+        ",", ";", ":", "，", "、", "；", "：", "،", "؛"
+    ]
 
+    private let language: LanguageOption
+    private let profile: CaptionLanguageProfile
     private var pending: PendingCaption?
+
+    init(language: LanguageOption = .english) {
+        self.language = language
+        self.profile = .profile(for: language)
+    }
+
+    var terminalConfirmationGrace: Duration {
+        .milliseconds(profile.confirmationMilliseconds)
+    }
+
+    /// A recognizer-final fragment must never remain provisional forever just
+    /// because it is shorter than the normal readability threshold. Complete
+    /// fragments settle quickly; tiny acknowledgements get a slightly longer
+    /// quiet window in which the recognizer can append more speech.
+    var pendingConfirmationGrace: Duration? {
+        guard pending != nil else { return nil }
+        if hasTerminalAwaitingConfirmation {
+            return terminalConfirmationGrace
+        }
+        return .milliseconds(profile.confirmationMilliseconds + 350)
+    }
 
     mutating func appendFinalPhrase(
         _ text: String,
@@ -78,7 +505,7 @@ nonisolated struct StableCaptionSegmenter: Sendable {
         // those first; otherwise an internal full stop is invisible to the
         // outer buffer and the later duration limit can split the next sentence
         // in the middle of a clause.
-        let fragments = Self.sentenceFragments(in: phrase)
+        let fragments = Self.captionFragments(in: phrase, language: language)
         let totalWeight = max(1, fragments.reduce(0) { $0 + $1.count })
         let duration = max(
             endTimestamp - timestamp,
@@ -86,7 +513,7 @@ nonisolated struct StableCaptionSegmenter: Sendable {
         )
         var offset = 0
         var updates: [TranscriptionUpdate] = []
-        for fragment in fragments {
+        for (index, fragment) in fragments.enumerated() {
             let weight = max(1, fragment.count)
             let fragmentStart = timestamp + duration * Double(offset) / Double(totalWeight)
             offset += weight
@@ -98,10 +525,10 @@ nonisolated struct StableCaptionSegmenter: Sendable {
                     endTimestamp: fragmentEnd,
                     confidence: confidence,
                     alternatives: fragments.count == 1 ? alternatives : [],
-                    // Punctuation between fragments from the same recognizer
-                    // result is internally consistent; it is safe to honor it
-                    // immediately instead of treating "And" as a continuation.
-                    forceTerminalFlush: fragments.count > 1
+                    // Punctuation boundaries and tokenizer-selected reading
+                    // boundaries are safe to publish immediately. A lone short
+                    // recognizer-final fragment still waits in `pending`.
+                    forceTerminalFlush: index < fragments.count - 1
                 )
             )
         }
@@ -121,9 +548,24 @@ nonisolated struct StableCaptionSegmenter: Sendable {
 
         var updates: [TranscriptionUpdate] = []
         if let pending {
-            let hasNaturalPause = timestamp - pending.endTimestamp >= Self.pauseBoundary
+            let hasNaturalPause = timestamp - pending.endTimestamp >= profile.pauseBoundary
             let hasTerminal = Self.endsSentence(pending.text)
-            if hasNaturalPause || (hasTerminal && !Self.shouldContinue(after: pending, with: phrase)),
+            let isReadable = Self.isReadableFinalCaption(
+                pending.text,
+                language: language,
+                profile: profile
+            )
+            let hasReachedPreferredLength = language.prefersIncrementalDictationPreview
+                && Self.hasReachedPreferredReadingLength(
+                    pending.text,
+                    language: language,
+                    profile: profile
+                )
+            let endsCompleteSentence = hasTerminal
+                && !Self.shouldContinue(after: pending, with: phrase, language: language)
+            if (hasReachedPreferredLength && isReadable)
+                || (hasNaturalPause && isReadable)
+                || endsCompleteSentence,
                let update = flush() {
                 updates.append(update)
             }
@@ -134,7 +576,7 @@ nonisolated struct StableCaptionSegmenter: Sendable {
                 timestamp: timestamp,
                 endTimestamp: max(timestamp, endTimestamp),
                 text: phrase,
-                estimatedWordCount: Self.estimatedWordCount(in: phrase),
+                estimatedWordCount: Self.estimatedWordCount(in: phrase, language: language),
                 confidenceTotal: (confidence ?? 0) * Double(max(1, phrase.count)),
                 confidenceWeight: confidence == nil ? 0 : max(1, phrase.count),
                 alternatives: Self.cleanedAlternatives(alternatives, excluding: phrase)
@@ -142,13 +584,13 @@ nonisolated struct StableCaptionSegmenter: Sendable {
         } else if var current = pending {
             let previousText = current.text
             let wasTerminalContinuation = Self.endsSentence(current.text)
-                && Self.shouldContinue(after: current, with: phrase)
+                && Self.shouldContinue(after: current, with: phrase, language: language)
             if wasTerminalContinuation {
                 current.text = Self.removingTerminalPunctuation(from: current.text)
             }
-            current.text = Self.join(current.text, phrase)
+            current.text = Self.join(current.text, phrase, language: language)
             current.endTimestamp = max(current.endTimestamp, endTimestamp)
-            current.estimatedWordCount += Self.estimatedWordCount(in: phrase)
+            current.estimatedWordCount += Self.estimatedWordCount(in: phrase, language: language)
             if let confidence {
                 let weight = max(1, phrase.count)
                 current.confidenceTotal += confidence * Double(weight)
@@ -160,7 +602,8 @@ nonisolated struct StableCaptionSegmenter: Sendable {
                     : previousText,
                 existingAlternatives: current.alternatives,
                 appendedText: phrase,
-                appendedAlternatives: alternatives
+                appendedAlternatives: alternatives,
+                language: language
             )
             pending = current
         }
@@ -168,6 +611,7 @@ nonisolated struct StableCaptionSegmenter: Sendable {
         guard let pending else { return updates }
         if forceTerminalFlush
             || Self.isStandaloneAcknowledgement(pending.text)
+            || Self.hasReachedReadingLimit(pending.text, language: language, profile: profile)
             || pending.endTimestamp - pending.timestamp >= Self.maximumCaptionDuration
             || pending.estimatedWordCount >= Self.maximumEstimatedWordCount,
            let update = flush() {
@@ -193,7 +637,17 @@ nonisolated struct StableCaptionSegmenter: Sendable {
 
     var hasTerminalAwaitingConfirmation: Bool {
         guard let pending else { return false }
-        return Self.endsSentence(pending.text) && !Self.isStandaloneAcknowledgement(pending.text)
+        if Self.endsSentence(pending.text) {
+            return !Self.isStandaloneAcknowledgement(pending.text)
+        }
+        // Non-English recognizers often mark tiny acoustic units as final.
+        // Coalesce them until no new final arrives for 750ms, but never hold a
+        // complete readable clause indefinitely waiting for punctuation.
+        return Self.isReadableFinalCaption(
+            pending.text,
+            language: language,
+            profile: profile
+        )
     }
 
     mutating func flushTerminalIfNeeded() -> TranscriptionUpdate? {
@@ -201,8 +655,41 @@ nonisolated struct StableCaptionSegmenter: Sendable {
         return flush()
     }
 
+    mutating func flushPendingIfNeeded() -> TranscriptionUpdate? {
+        guard pending != nil else { return nil }
+        return flush()
+    }
+
     mutating func reset() {
         pending = nil
+    }
+
+    /// Prepend recognizer-final fragments which are deliberately still waiting
+    /// for a readable boundary. This prevents the live row from appearing to
+    /// lose the beginning of a Chinese/Japanese/Arabic/Korean sentence while
+    /// the recognizer is already revising its next acoustic phrase.
+    func includingPendingPrefix(in update: TranscriptionUpdate) -> TranscriptionUpdate {
+        guard !update.isFinal,
+              let pending,
+              !Self.endsSentence(pending.text),
+              update.timestamp >= pending.endTimestamp - 0.10 else {
+            return update
+        }
+        // Separate transcribers do not have to choose identical audio ranges.
+        // If the fast preview already contains the buffered accurate prefix,
+        // prepending it again would visibly duplicate the beginning of a CJK
+        // sentence.
+        let combined = update.text.hasPrefix(pending.text)
+            ? update.text
+            : Self.join(pending.text, update.text, language: language)
+        return TranscriptionUpdate(
+            segmentKey: Int64((pending.timestamp * 1_000).rounded()),
+            timestamp: pending.timestamp,
+            text: combined,
+            isFinal: false,
+            confidence: update.confidence,
+            alternatives: update.alternatives
+        )
     }
 
     private static func endsSentence(_ text: String) -> Bool {
@@ -214,7 +701,14 @@ nonisolated struct StableCaptionSegmenter: Sendable {
         return terminalCharacters.contains(lastMeaningfulCharacter)
     }
 
-    private static func shouldContinue(after caption: PendingCaption, with nextPhrase: String) -> Bool {
+    private static func shouldContinue(
+        after caption: PendingCaption,
+        with nextPhrase: String,
+        language: LanguageOption
+    ) -> Bool {
+        // Lowercase is not a sentence-continuation signal in scripts without
+        // case. Their native terminal punctuation is a stronger boundary.
+        guard language == .english else { return false }
         if caption.estimatedWordCount <= 3 && !isStandaloneAcknowledgement(caption.text) {
             return true
         }
@@ -263,7 +757,8 @@ nonisolated struct StableCaptionSegmenter: Sendable {
         existingText: String,
         existingAlternatives: [String],
         appendedText: String,
-        appendedAlternatives: [String]
+        appendedAlternatives: [String],
+        language: LanguageOption
     ) -> [String] {
         let existingCandidates = [existingText] + existingAlternatives
         let appendedCandidates = [appendedText] + cleanedAlternatives(
@@ -273,93 +768,232 @@ nonisolated struct StableCaptionSegmenter: Sendable {
         let combined = (0..<min(3, max(existingCandidates.count, appendedCandidates.count))).map { index in
             join(
                 existingCandidates[min(index, existingCandidates.count - 1)],
-                appendedCandidates[min(index, appendedCandidates.count - 1)]
+                appendedCandidates[min(index, appendedCandidates.count - 1)],
+                language: language
             )
         }
-        return cleanedAlternatives(combined, excluding: join(existingText, appendedText))
+        return cleanedAlternatives(
+            combined,
+            excluding: join(existingText, appendedText, language: language)
+        )
     }
 
     private static func normalizedForComparison(_ text: String) -> String {
         text.lowercased().filter { $0.isLetter || $0.isNumber }
     }
 
-    private static func sentenceFragments(in text: String) -> [String] {
-        let characters = Array(text)
-        var fragments: [String] = []
-        var start = 0
-        var index = 0
-
-        while index < characters.count {
-            let character = characters[index]
-            guard terminalCharacters.contains(character) else {
-                index += 1
-                continue
-            }
-
-            var boundaryEnd = index + 1
-            while boundaryEnd < characters.count,
-                  closingCharacters.contains(characters[boundaryEnd]) {
-                boundaryEnd += 1
-            }
-
-            var next = boundaryEnd
-            while next < characters.count, characters[next].isWhitespace {
-                next += 1
-            }
-            let hasWhitespaceBoundary = next > boundaryEnd
-            let shouldSplit: Bool
-            if character == "。" || character == "！" || character == "？" {
-                shouldSplit = true
-            } else if next == characters.count {
-                shouldSplit = true
-            } else {
-                // Requiring whitespace plus an uppercase next word avoids
-                // treating abbreviations such as "e.g." as sentence ends.
-                shouldSplit = hasWhitespaceBoundary && characters[next].isUppercase
-            }
-
-            if shouldSplit {
-                let fragment = String(characters[start..<boundaryEnd])
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                if !fragment.isEmpty { fragments.append(fragment) }
-                start = next
-                index = next
-            } else {
-                index += 1
-            }
+    private static func sentenceFragments(
+        in text: String,
+        language: LanguageOption
+    ) -> [String] {
+        let tokenizer = NLTokenizer(unit: .sentence)
+        tokenizer.setLanguage(NLLanguage(rawValue: language.rawValue))
+        tokenizer.string = text
+        let ranges = tokenizer.tokens(for: text.startIndex..<text.endIndex)
+        let fragments = ranges.compactMap { range -> String? in
+            let fragment = String(text[range]).trimmingCharacters(in: .whitespacesAndNewlines)
+            return fragment.isEmpty ? nil : fragment
         }
-
-        let remainder = String(characters[start...])
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if !remainder.isEmpty { fragments.append(remainder) }
         return fragments.isEmpty ? [text] : fragments
     }
 
-    private static func estimatedWordCount(in text: String) -> Int {
-        let spacedWords = text.split(whereSeparator: \.isWhitespace).count
-        guard spacedWords <= 1 else { return spacedWords }
-        let hanCharacterCount = text.unicodeScalars.reduce(into: 0) { count, scalar in
-            switch scalar.value {
-            case 0x3400...0x4DBF, 0x4E00...0x9FFF, 0xF900...0xFAFF:
-                count += 1
-            default:
-                break
-            }
-        }
-        return max(spacedWords, hanCharacterCount / 2)
+    private static func captionFragments(in text: String, language: LanguageOption) -> [String] {
+        let sentences = sentenceFragments(in: text, language: language)
+        guard language != .english else { return sentences }
+        return sentences.flatMap { readingLengthFragments(in: $0, language: language) }
     }
 
-    private static func join(_ lhs: String, _ rhs: String) -> String {
+    private static func isReadableFinalCaption(
+        _ text: String,
+        language: LanguageOption,
+        profile: CaptionLanguageProfile
+    ) -> Bool {
+        let meaningfulCharacters = text.filter { $0.isLetter || $0.isNumber }.count
+        let tokenCount = wordTokenRanges(in: text, language: language).count
+        return tokenCount >= profile.finalMinimumTokens
+            && meaningfulCharacters >= profile.finalMinimumCharacters
+    }
+
+    private static func hasReachedReadingLimit(
+        _ text: String,
+        language: LanguageOption,
+        profile: CaptionLanguageProfile
+    ) -> Bool {
+        wordTokenRanges(in: text, language: language).count >= profile.hardMaximumWords
+            || text.count >= profile.hardMaximumCharacters
+    }
+
+    private static func hasReachedPreferredReadingLength(
+        _ text: String,
+        language: LanguageOption,
+        profile: CaptionLanguageProfile
+    ) -> Bool {
+        wordTokenRanges(in: text, language: language).count >= profile.preferredWords
+            || text.count >= profile.preferredCharacters
+    }
+
+    /// `NLTokenizer` supplies word boundaries for scripts which do not use
+    /// spaces as well as for Arabic and European languages. We use it only as
+    /// a fallback after sentence punctuation: the output remains the original
+    /// text and therefore cannot be harmed by an imperfect lexical split.
+    private static func readingLengthFragments(
+        in text: String,
+        language: LanguageOption
+    ) -> [String] {
+        let compact = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !compact.isEmpty else { return [] }
+        let profile = CaptionLanguageProfile.profile(for: language)
+        let tokenRanges = wordTokenRanges(in: compact, language: language)
+        guard !tokenRanges.isEmpty else { return [compact] }
+
+        let shouldSplit = compact.count > profile.hardMaximumCharacters
+            || tokenRanges.count > profile.hardMaximumWords
+        guard shouldSplit else { return [compact] }
+
+        var fragments: [String] = []
+        var start = compact.startIndex
+        while start < compact.endIndex {
+            let remainingTokens = tokenRanges.filter { $0.lowerBound >= start }
+            let remainingCharacterCount = compact[start...].count
+            guard remainingCharacterCount > profile.hardMaximumCharacters
+                    || remainingTokens.count > profile.hardMaximumWords else {
+                let remainder = String(compact[start...])
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !remainder.isEmpty { fragments.append(remainder) }
+                break
+            }
+
+            let maximumTokenCount = min(profile.hardMaximumWords, remainingTokens.count)
+            let eligible = Array(remainingTokens.prefix(maximumTokenCount)).filter {
+                compact[start..<$0.upperBound].count <= profile.hardMaximumCharacters
+            }
+            guard !eligible.isEmpty else {
+                let hardEnd = compact.index(
+                    start,
+                    offsetBy: profile.hardMaximumCharacters,
+                    limitedBy: compact.endIndex
+                ) ?? compact.endIndex
+                let fragment = String(compact[start..<hardEnd])
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !fragment.isEmpty { fragments.append(fragment) }
+                start = skippingWhitespace(from: hardEnd, in: compact)
+                continue
+            }
+
+            let preferredTokenCount = min(profile.preferredWords, eligible.count)
+            let preferredByWords = eligible[max(0, preferredTokenCount - 1)].upperBound
+            let preferredByCharacters = eligible.last(where: {
+                compact[start..<$0.upperBound].count <= profile.preferredCharacters
+            })?.upperBound
+            let preferredEnd = preferredByCharacters ?? preferredByWords
+            let hardEnd = eligible.last!.upperBound
+
+            let clauseEnds = clauseBoundaries(
+                in: compact,
+                after: start,
+                through: hardEnd
+            )
+            let minimumUsefulLength = max(6, profile.preferredCharacters / 2)
+            let usefulClauseEnds = clauseEnds.filter {
+                compact[start..<$0].count >= minimumUsefulLength
+            }
+            var boundary = usefulClauseEnds.min {
+                abs(compact[start..<$0].count - compact[start..<preferredEnd].count)
+                    < abs(compact[start..<$1].count - compact[start..<preferredEnd].count)
+            } ?? preferredEnd
+            boundary = includingTrailingPunctuation(from: boundary, through: hardEnd, in: compact)
+
+            let fragment = String(compact[start..<boundary])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !fragment.isEmpty { fragments.append(fragment) }
+            start = skippingWhitespace(from: boundary, in: compact)
+        }
+        return fragments.isEmpty ? [compact] : fragments
+    }
+
+    private static func wordTokenRanges(
+        in text: String,
+        language: LanguageOption
+    ) -> [Range<String.Index>] {
+        guard !text.isEmpty else { return [] }
+        let tokenizer = NLTokenizer(unit: .word)
+        tokenizer.setLanguage(NLLanguage(rawValue: language.rawValue))
+        tokenizer.string = text
+        return tokenizer.tokens(for: text.startIndex..<text.endIndex)
+    }
+
+    private static func clauseBoundaries(
+        in text: String,
+        after start: String.Index,
+        through end: String.Index
+    ) -> [String.Index] {
+        var result: [String.Index] = []
+        var index = start
+        while index < end {
+            let next = text.index(after: index)
+            if clauseCharacters.contains(text[index]) || terminalCharacters.contains(text[index]) {
+                result.append(next)
+            }
+            index = next
+        }
+        return result
+    }
+
+    private static func includingTrailingPunctuation(
+        from boundary: String.Index,
+        through end: String.Index,
+        in text: String
+    ) -> String.Index {
+        var result = boundary
+        while result < end,
+              clauseCharacters.contains(text[result])
+                || terminalCharacters.contains(text[result])
+                || closingCharacters.contains(text[result]) {
+            text.formIndex(after: &result)
+        }
+        return result
+    }
+
+    private static func skippingWhitespace(
+        from boundary: String.Index,
+        in text: String
+    ) -> String.Index {
+        var result = boundary
+        while result < text.endIndex, text[result].isWhitespace {
+            text.formIndex(after: &result)
+        }
+        return result
+    }
+
+    private static func estimatedWordCount(in text: String, language: LanguageOption) -> Int {
+        max(1, wordTokenRanges(in: text, language: language).count)
+    }
+
+    private static func join(_ lhs: String, _ rhs: String, language: LanguageOption) -> String {
         guard let last = lhs.last, let first = rhs.first else { return lhs + rhs }
-        let leftNeedsSpace = last.isASCII
-            && (last.isLetter || last.isNumber || [",", ";", ":", ".", "!", "?"].contains(last))
-        let rightStartsWord = first.isASCII && (first.isLetter || first.isNumber)
-        return leftNeedsSpace && rightStartsWord
-            ? "\(lhs) \(rhs)"
-            : lhs + rhs
+        let profile = CaptionLanguageProfile.profile(for: language)
+        let noSpaceBefore: Set<Character> = [
+            ",", ".", ";", ":", "!", "?", "。", "，", "、", "；", "：", "！", "？",
+            "؟", "،", "؛", ")", "]", "}", "”", "’", "》", "〉", "】"
+        ]
+        let noSpaceAfter: Set<Character> = ["(", "[", "{", "“", "‘", "《", "〈", "【"]
+        if (language == .french || language == .italian), last == "'" || last == "’" {
+            return lhs + rhs
+        }
+        guard !noSpaceBefore.contains(first), !noSpaceAfter.contains(last) else {
+            return lhs + rhs
+        }
+        if !profile.insertsSpacesBetweenPhrases {
+            let bothASCIIWords = last.isASCII && first.isASCII
+                && (last.isLetter || last.isNumber)
+                && (first.isLetter || first.isNumber)
+            return bothASCIIWords ? "\(lhs) \(rhs)" : lhs + rhs
+        }
+        return "\(lhs) \(rhs)"
     }
 }
 
+#if os(iOS)
 nonisolated final class AudioConverterBox: @unchecked Sendable {
     private let converter: AVAudioConverter
     private let outputFormat: AVAudioFormat
@@ -417,6 +1051,10 @@ nonisolated enum AudioSessionBridge {
                         mode: .default,
                         options: [.allowBluetoothHFP]
                     )
+                    // Smaller I/O slices let SpeechAnalyzer see newly spoken
+                    // audio sooner. The system may choose a safer duration for
+                    // Bluetooth routes, so failure is intentionally non-fatal.
+                    try? session.setPreferredIOBufferDuration(0.02)
                 } catch {
                     continuation.resume(throwing: error)
                     return
@@ -504,6 +1142,9 @@ final class AudioTranscriptionService {
     private var inputContinuation: AsyncStream<AnalyzerInput>.Continuation?
     private var analysisTask: Task<Void, Never>?
     private var resultsTask: Task<Void, Never>?
+    private var previewResultsTask: Task<Void, Never>?
+    private var previewDeliveryTask: Task<Void, Never>?
+    private var previewDeliveryID: UUID?
     private var delayedCaptionFlushTask: Task<Void, Never>?
     private var notificationTasks: [Task<Void, Never>] = []
     private var tapInstalled = false
@@ -513,7 +1154,11 @@ final class AudioTranscriptionService {
     private var runtimeFailureReported = false
     private var timelineOffset: TimeInterval = 0
     private var lastEmittedTimestamp: TimeInterval = 0
+    private var accurateFinalizedThrough: TimeInterval = 0
+    private var pendingPreviewUpdate: TranscriptionUpdate?
     private var captionSegmenter = StableCaptionSegmenter()
+    private var provisionalCaptionStabilizer = ProvisionalCaptionStabilizer()
+    private var previewAssembler = ProvisionalTranscriptAssembler()
     private(set) var isRunning = false
     private(set) var isPaused = false
 
@@ -532,7 +1177,9 @@ final class AudioTranscriptionService {
         currentContextualStrings = contextualStrings
         timelineOffset = 0
         lastEmittedTimestamp = 0
-        captionSegmenter.reset()
+        captionSegmenter = StableCaptionSegmenter(language: language)
+        provisionalCaptionStabilizer = ProvisionalCaptionStabilizer(language: language)
+        previewAssembler = ProvisionalTranscriptAssembler(language: language)
         try await startPipeline(
             language: language,
             contextualStrings: contextualStrings,
@@ -581,6 +1228,9 @@ final class AudioTranscriptionService {
             lastEmittedTimestamp = 0
             captionSegmenter.reset()
         }
+        provisionalCaptionStabilizer.reset()
+        discardPendingPreview()
+        accurateFinalizedThrough = 0
         runtimeFailureReported = false
         routeRequiresRestart = false
 
@@ -590,23 +1240,58 @@ final class AudioTranscriptionService {
             guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: language.locale) else {
                 throw TranscriptionError.unsupportedLocale(language.name)
             }
-            // Keep volatile output for live captions, but do not ask the speech
-            // engine for its fastest (and least settled) interpretation. The
-            // alternatives and confidence metadata let us diagnose and improve
-            // uncertain final captions without guessing at the source text.
-            let progressivePreset = SpeechTranscriber.Preset.progressiveTranscription
-            let transcriber = SpeechTranscriber(
+            // SpeechTranscriber's progressive mode can still wait for a fairly
+            // large phrase in CJK languages. For those scripts, use the same
+            // model family as system keyboard dictation: its short-form,
+            // frequently-finalizing preset is optimized for incremental text.
+            // This module is display-only; SpeechTranscriber remains the source
+            // of truth for accurate final captions.
+            let dictationPreviewTranscriber: DictationTranscriber?
+            if language.prefersIncrementalDictationPreview,
+               let dictationLocale = await DictationTranscriber.supportedLocale(
+                   equivalentTo: language.locale
+               ) {
+                let previewPreset = DictationTranscriber.Preset.progressiveShortDictation
+                dictationPreviewTranscriber = DictationTranscriber(
+                    locale: dictationLocale,
+                    contentHints: previewPreset.contentHints,
+                    transcriptionOptions: previewPreset.transcriptionOptions,
+                    reportingOptions: previewPreset.reportingOptions,
+                    attributeOptions: previewPreset.attributeOptions.union([.audioTimeRange])
+                )
+            } else {
+                dictationPreviewTranscriber = nil
+            }
+
+            // Follow Apple's live-transcription pattern with volatile and final
+            // results from one SpeechTranscriber whenever a separate CJK
+            // dictation preview is not needed. This avoids running two copies of
+            // the long-form model. On a CJK device without DictationTranscriber,
+            // fastResults is the last-resort latency bias.
+            let accuratePreset = SpeechTranscriber.Preset.transcriptionWithAlternatives
+            var accurateReportingOptions = accuratePreset.reportingOptions.union([
+                .alternativeTranscriptions
+            ])
+            if dictationPreviewTranscriber == nil {
+                accurateReportingOptions.insert(.volatileResults)
+                if language.prefersIncrementalDictationPreview {
+                    accurateReportingOptions.insert(.fastResults)
+                }
+            }
+            let accurateTranscriber = SpeechTranscriber(
                 locale: locale,
-                transcriptionOptions: progressivePreset.transcriptionOptions,
-                reportingOptions: progressivePreset.reportingOptions
-                    .subtracting([.fastResults])
-                    .union([.alternativeTranscriptions]),
-                attributeOptions: progressivePreset.attributeOptions.union([
+                transcriptionOptions: accuratePreset.transcriptionOptions,
+                reportingOptions: accurateReportingOptions,
+                attributeOptions: accuratePreset.attributeOptions.union([
                     .audioTimeRange,
                     .transcriptionConfidence
                 ])
             )
-            guard await AssetInventory.status(forModules: [transcriber]) == .installed else {
+            var transcriptionModules: [any SpeechModule] = [accurateTranscriber]
+            if let dictationPreviewTranscriber {
+                transcriptionModules.append(dictationPreviewTranscriber)
+            }
+            guard await AssetInventory.status(forModules: transcriptionModules) == .installed else {
                 throw TranscriptionError.modelNotInstalled(language.name)
             }
             _ = try await AssetInventory.reserve(locale: locale)
@@ -615,25 +1300,26 @@ final class AudioTranscriptionService {
             let inputFormat = inputNode.outputFormat(forBus: 0)
             guard inputFormat.sampleRate > 0,
                   let analysisFormat = await SpeechAnalyzer.bestAvailableAudioFormat(
-                    compatibleWith: [transcriber],
+                    compatibleWith: transcriptionModules,
                     considering: inputFormat
                   ),
                   let converter = AudioConverterBox(inputFormat: inputFormat, outputFormat: analysisFormat) else {
                 throw TranscriptionError.audioFormatUnavailable
             }
 
-            // Bound backpressure so an analyzer failure can never turn the audio
-            // tap into an unbounded in-memory recording.
+            // Keep several seconds of converted audio during a short model
+            // stall. A 64-buffer window can discard speech too quickly and
+            // create language-independent omissions at boundaries.
             let streamAndContinuation = AsyncStream.makeStream(
                 of: AnalyzerInput.self,
-                bufferingPolicy: .bufferingNewest(64)
+                bufferingPolicy: .bufferingNewest(256)
             )
             inputContinuation = streamAndContinuation.continuation
 
             let context = AnalysisContext()
             context.contextualStrings[.general] = Array(currentContextualStrings.prefix(50))
             let analyzer = SpeechAnalyzer(
-                modules: [transcriber],
+                modules: transcriptionModules,
                 options: .init(priority: .userInitiated, modelRetention: .lingering)
             )
             self.analyzer = analyzer
@@ -642,7 +1328,7 @@ final class AudioTranscriptionService {
 
             resultsTask = Task { [weak self] in
                 do {
-                    for try await result in transcriber.results {
+                    for try await result in accurateTranscriber.results {
                         guard !Task.isCancelled else { break }
                         let attributedText = result.text
                         let text = String(attributedText.characters)
@@ -664,30 +1350,32 @@ final class AudioTranscriptionService {
                             self?.lastEmittedTimestamp ?? 0,
                             endTimestamp
                         )
-                        if result.isFinal {
-                            self?.delayedCaptionFlushTask?.cancel()
-                            self?.delayedCaptionFlushTask = nil
-                            let updates = self?.captionSegmenter.appendFinalPhrase(
+                        guard result.isFinal else {
+                            self?.emitPreview(
                                 text,
-                                timestamp: timestamp,
-                                endTimestamp: endTimestamp,
+                                range: result.range,
                                 confidence: confidence,
                                 alternatives: alternatives
-                            ) ?? []
-                            updates.forEach { self?.onUpdate?($0) }
-                            self?.scheduleTerminalConfirmationIfNeeded()
-                        } else {
-                            self?.onUpdate?(
-                                TranscriptionUpdate(
-                                    segmentKey: Int64((timestamp * 1_000).rounded()),
-                                    timestamp: timestamp,
-                                    text: text,
-                                    isFinal: false,
-                                    confidence: confidence,
-                                    alternatives: alternatives
-                                )
                             )
+                            continue
                         }
+                        let remainingPreview = self?.discardPendingPreview(
+                            finalizedThrough: relativeEndTimestamp
+                        )
+                        self?.delayedCaptionFlushTask?.cancel()
+                        self?.delayedCaptionFlushTask = nil
+                        let updates = self?.captionSegmenter.appendFinalPhrase(
+                            text,
+                            timestamp: timestamp,
+                            endTimestamp: endTimestamp,
+                            confidence: confidence,
+                            alternatives: alternatives
+                        ) ?? []
+                        updates.forEach { self?.onUpdate?($0) }
+                        if !updates.isEmpty, let remainingPreview {
+                            self?.publishPreviewSnapshot(remainingPreview)
+                        }
+                        self?.schedulePendingCaptionConfirmationIfNeeded()
                     }
                 } catch {
                     guard !Task.isCancelled else { return }
@@ -697,10 +1385,28 @@ final class AudioTranscriptionService {
                 }
             }
 
+            if let dictationPreviewTranscriber {
+                previewResultsTask = Task { [weak self] in
+                    do {
+                        for try await result in dictationPreviewTranscriber.results {
+                            guard !Task.isCancelled, let self else { break }
+                            self.emitPreview(
+                                String(result.text.characters),
+                                range: result.range,
+                                isFinal: result.isFinal
+                            )
+                        }
+                    } catch {
+                        // Accurate transcription remains usable if the optional
+                        // low-latency dictation stream becomes unavailable.
+                    }
+                }
+            }
+
             let continuation = streamAndContinuation.continuation
             inputNode.installTap(
                 onBus: 0,
-                bufferSize: 2_048,
+                bufferSize: 1_024,
                 format: inputFormat,
                 block: AudioInputTapBridge.makeHandler(
                     converter: converter,
@@ -733,6 +1439,119 @@ final class AudioTranscriptionService {
             }
             throw error
         }
+    }
+
+    /// Preview modules share one replaceable path. The controller may produce a
+    /// throttled rough translation, but never persists these non-final updates.
+    private func emitPreview(
+        _ rawText: String,
+        range: CMTimeRange,
+        isFinal: Bool = false,
+        confidence: Double? = nil,
+        alternatives: [String] = []
+    ) {
+        let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        let seconds = CMTimeGetSeconds(range.start)
+        let relativeTimestamp = seconds.isFinite ? max(0, seconds) : 0
+        let endSeconds = CMTimeGetSeconds(CMTimeRangeGetEnd(range))
+        let relativeEndTimestamp = endSeconds.isFinite
+            ? max(relativeTimestamp, endSeconds)
+            : relativeTimestamp
+        // A second preview module may finish an older revision after the
+        // accurate transcriber has already finalized the same audio. Never let
+        // that stale callback recreate a gray row Apple says should be cleared.
+        guard accurateFinalizedThrough == 0
+                || relativeEndTimestamp > accurateFinalizedThrough + 0.01 else {
+            return
+        }
+        lastEmittedTimestamp = max(
+            lastEmittedTimestamp,
+            timelineOffset + relativeEndTimestamp
+        )
+        guard let snapshot = previewAssembler.append(
+            text,
+            timestamp: relativeTimestamp,
+            endTimestamp: relativeEndTimestamp,
+            isFinal: isFinal
+        ) else {
+            return
+        }
+        publishPreviewSnapshot(
+            snapshot,
+            confidence: confidence,
+            alternatives: alternatives
+        )
+    }
+
+    private func publishPreviewSnapshot(
+        _ snapshot: ProvisionalTranscriptAssembler.Snapshot,
+        confidence: Double? = nil,
+        alternatives: [String] = []
+    ) {
+        let timestamp = timelineOffset + snapshot.timestamp
+        if let update = provisionalCaptionStabilizer.append(
+            snapshot.text,
+            timestamp: timestamp,
+            confidence: confidence,
+            alternatives: alternatives
+        ) {
+            enqueuePreview(captionSegmenter.includingPendingPrefix(in: update))
+        }
+    }
+
+    /// Speech hypotheses can arrive faster than SwiftUI can lay out and animate
+    /// them. Keep the first update immediate, then coalesce revisions to roughly
+    /// one display refresh every 80ms. Recognition continues at full speed and
+    /// the newest hypothesis always wins.
+    private func enqueuePreview(_ update: TranscriptionUpdate) {
+        pendingPreviewUpdate = update
+        guard previewDeliveryTask == nil else { return }
+        deliverPendingPreview()
+
+        let deliveryID = UUID()
+        previewDeliveryID = deliveryID
+        previewDeliveryTask = Task { [weak self] in
+            do {
+                while !Task.isCancelled {
+                    try await Task.sleep(for: .milliseconds(80))
+                    guard let self else { return }
+                    guard self.pendingPreviewUpdate != nil else { break }
+                    self.deliverPendingPreview()
+                }
+            } catch {
+                // Cancellation is the normal path when a final result arrives.
+            }
+            guard let self, self.previewDeliveryID == deliveryID else { return }
+            self.previewDeliveryID = nil
+            self.previewDeliveryTask = nil
+        }
+    }
+
+    private func deliverPendingPreview() {
+        guard let update = pendingPreviewUpdate else { return }
+        pendingPreviewUpdate = nil
+        onUpdate?(update)
+    }
+
+    @discardableResult
+    private func discardPendingPreview(
+        finalizedThrough: TimeInterval? = nil
+    ) -> ProvisionalTranscriptAssembler.Snapshot? {
+        let remainingSnapshot: ProvisionalTranscriptAssembler.Snapshot?
+        if let finalizedThrough {
+            accurateFinalizedThrough = max(accurateFinalizedThrough, finalizedThrough)
+            remainingSnapshot = previewAssembler.advanceFinalizedThrough(finalizedThrough)
+        } else {
+            previewAssembler.reset()
+            remainingSnapshot = nil
+        }
+        pendingPreviewUpdate = nil
+        previewDeliveryID = nil
+        previewDeliveryTask?.cancel()
+        previewDeliveryTask = nil
+        provisionalCaptionStabilizer.reset()
+        return remainingSnapshot
     }
 
     func pause() {
@@ -780,11 +1599,14 @@ final class AudioTranscriptionService {
         if let analyzer {
             await finalize(analyzer, timeout: 3)
         }
+        discardPendingPreview()
         emitPendingCaption()
         analysisTask?.cancel()
         resultsTask?.cancel()
+        previewResultsTask?.cancel()
         analysisTask = nil
         resultsTask = nil
+        previewResultsTask = nil
         analyzer = nil
         isRunning = false
         isPaused = false
@@ -826,6 +1648,7 @@ final class AudioTranscriptionService {
     }
 
     private func abort(clearConfiguration: Bool) async {
+        discardPendingPreview()
         emitPendingCaption()
         delayedCaptionFlushTask?.cancel()
         delayedCaptionFlushTask = nil
@@ -838,8 +1661,10 @@ final class AudioTranscriptionService {
         inputContinuation = nil
         analysisTask?.cancel()
         resultsTask?.cancel()
+        previewResultsTask?.cancel()
         analysisTask = nil
         resultsTask = nil
+        previewResultsTask = nil
         analyzer = nil
         isRunning = false
         isPaused = false
@@ -853,6 +1678,7 @@ final class AudioTranscriptionService {
 
     private func cleanUpAfterFailedStart() async {
         captionSegmenter.reset()
+        discardPendingPreview()
         delayedCaptionFlushTask?.cancel()
         delayedCaptionFlushTask = nil
         engine.stop()
@@ -864,8 +1690,10 @@ final class AudioTranscriptionService {
         inputContinuation = nil
         analysisTask?.cancel()
         resultsTask?.cancel()
+        previewResultsTask?.cancel()
         analysisTask = nil
         resultsTask = nil
+        previewResultsTask = nil
         analyzer = nil
         isRunning = false
         isPaused = false
@@ -884,21 +1712,29 @@ final class AudioTranscriptionService {
         onUpdate?(update)
     }
 
-    private func scheduleTerminalConfirmationIfNeeded() {
-        guard captionSegmenter.hasTerminalAwaitingConfirmation else { return }
+    private func schedulePendingCaptionConfirmationIfNeeded() {
+        guard let grace = captionSegmenter.pendingConfirmationGrace else { return }
         delayedCaptionFlushTask?.cancel()
         delayedCaptionFlushTask = Task { [weak self] in
             do {
-                try await Task.sleep(for: StableCaptionSegmenter.terminalConfirmationGrace)
+                try await Task.sleep(for: grace)
             } catch {
                 return
             }
             guard let self, !Task.isCancelled,
-                  let update = self.captionSegmenter.flushTerminalIfNeeded() else {
+                  let update = self.captionSegmenter.flushPendingIfNeeded() else {
                 return
             }
             self.lastEmittedTimestamp = max(self.lastEmittedTimestamp, update.timestamp)
             self.onUpdate?(update)
+            // The accurate line replaces the controller's single provisional
+            // slot. Re-publish any faster preview range that is already ahead
+            // so the next Japanese/Chinese line never disappears while waiting
+            // for another recognizer callback.
+            if let snapshot = self.previewAssembler.snapshot {
+                self.provisionalCaptionStabilizer.reset()
+                self.publishPreviewSnapshot(snapshot)
+            }
         }
     }
 
@@ -972,3 +1808,4 @@ enum TranscriptionError: LocalizedError {
         }
     }
 }
+#endif

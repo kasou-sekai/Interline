@@ -21,6 +21,7 @@ struct RootView: View {
 
             LiveSessionView(
                 controller: liveController,
+                readiness: readiness,
                 isCheckingBeforeStart: isCheckingBeforeStart,
                 openMenu: presentMenu,
                 startConversation: {
@@ -74,7 +75,12 @@ struct RootView: View {
                 set: { if !$0 { hasCompletedInitialPreparation = true } }
             )
         ) {
-            PreparationView(readiness: readiness, isFirstRun: true) {
+            PreparationView(
+                readiness: readiness,
+                sourceLanguage: .english,
+                targetLanguage: .simplifiedChinese,
+                isFirstRun: true
+            ) {
                 hasCompletedInitialPreparation = true
             }
         }
@@ -85,17 +91,16 @@ struct RootView: View {
             .preferredColorScheme(.dark)
         }
         .sheet(isPresented: $showSettings) {
-            SettingsView(readiness: readiness, liveController: liveController) {
-                showSettings = false
-                Task {
-                    try? await Task.sleep(for: .milliseconds(250))
-                    showPreparation = true
-                }
-            }
-            .preferredColorScheme(.dark)
+            SettingsView(readiness: readiness, liveController: liveController)
+                .preferredColorScheme(.dark)
         }
         .sheet(isPresented: $showPreparation) {
-            PreparationView(readiness: readiness, isFirstRun: false)
+            PreparationView(
+                readiness: readiness,
+                sourceLanguage: liveController.sourceLanguage,
+                targetLanguage: liveController.targetLanguage,
+                isFirstRun: false
+            )
                 .preferredColorScheme(.dark)
         }
     }
@@ -168,7 +173,10 @@ struct RootView: View {
     private func startAfterCheckingReadiness() async {
         guard liveController.state == .idle, !isCheckingBeforeStart else { return }
         isCheckingBeforeStart = true
-        await readiness.refresh()
+        await readiness.refresh(
+            source: liveController.sourceLanguage,
+            target: liveController.targetLanguage
+        )
         guard readiness.coreOfflineReady else {
             isCheckingBeforeStart = false
             showPreparation = true

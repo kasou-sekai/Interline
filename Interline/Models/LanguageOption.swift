@@ -1,40 +1,91 @@
 import Foundation
 
 nonisolated enum LanguageOption: String, CaseIterable, Codable, Identifiable, Sendable {
-    case simplifiedChinese = "zh-Hans"
+    case arabic = "ar-SA"
+    case brazilianPortuguese = "pt-BR"
+    case dutch = "nl-NL"
     case english = "en-US"
+    case french = "fr-FR"
+    case german = "de-DE"
+    case italian = "it-IT"
     case japanese = "ja-JP"
     case korean = "ko-KR"
-    case french = "fr-FR"
+    case simplifiedChinese = "zh-Hans"
+    case traditionalChinese = "zh-Hant"
     case spanish = "es-ES"
-    case german = "de-DE"
 
     var id: String { rawValue }
 
     var name: String {
         switch self {
-        case .simplifiedChinese: String(localized: "Simplified Chinese")
+        case .arabic: String(localized: "Arabic")
+        case .brazilianPortuguese: String(localized: "Portuguese (Brazil)")
+        case .dutch: String(localized: "Dutch")
         case .english: String(localized: "English")
+        case .french: String(localized: "French")
+        case .german: String(localized: "German")
+        case .italian: String(localized: "Italian")
         case .japanese: String(localized: "Japanese")
         case .korean: String(localized: "Korean")
-        case .french: String(localized: "French")
+        case .simplifiedChinese: String(localized: "Chinese(Simplified)")
+        case .traditionalChinese: String(localized: "Chinese(Traditional)")
         case .spanish: String(localized: "Spanish")
-        case .german: String(localized: "German")
         }
     }
 
     var shortName: String {
         switch self {
-        case .simplifiedChinese: String(localized: "ZH")
+        case .arabic: "AR"
+        case .brazilianPortuguese: "PT-BR"
+        case .dutch: "NL"
         case .english: "EN"
+        case .french: "FR"
+        case .german: "DE"
+        case .italian: "IT"
         case .japanese: "JA"
         case .korean: "KO"
-        case .french: "FR"
+        case .simplifiedChinese: "ZH-Hans"
+        case .traditionalChinese: "ZH-Hant"
         case .spanish: "ES"
-        case .german: "DE"
         }
+    }
+
+    /// Keep the picker ordering stable across app-localization languages. The
+    /// visible names are localized, while this source-language key preserves
+    /// the requested alphabetic order and keeps it testable.
+    var alphabeticalName: String {
+        switch self {
+        case .arabic: "Arabic"
+        case .brazilianPortuguese: "Portuguese (Brazil)"
+        case .dutch: "Dutch"
+        case .english: "English"
+        case .french: "French"
+        case .german: "German"
+        case .italian: "Italian"
+        case .japanese: "Japanese"
+        case .korean: "Korean"
+        case .simplifiedChinese: "Chinese(Simplified)"
+        case .traditionalChinese: "Chinese(Traditional)"
+        case .spanish: "Spanish"
+        }
+    }
+
+    static var alphabeticallySorted: [Self] {
+        allCases.sorted { $0.alphabeticalName < $1.alphabeticalName }
     }
 
     var locale: Locale { Locale(identifier: rawValue) }
     var language: Locale.Language { locale.language }
+
+    /// Chinese, Japanese, and Korean benefit from the system-dictation model's
+    /// shorter incremental hypotheses. The long-form SpeechTranscriber remains
+    /// authoritative for the final transcript in these languages.
+    var prefersIncrementalDictationPreview: Bool {
+        switch self {
+        case .japanese, .korean, .simplifiedChinese, .traditionalChinese:
+            true
+        default:
+            false
+        }
+    }
 }

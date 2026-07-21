@@ -4,6 +4,7 @@ import UIKit
 
 struct LiveSessionView: View {
     @Bindable var controller: LiveSessionController
+    @Bindable var readiness: ReadinessService
     let isCheckingBeforeStart: Bool
     let openMenu: () -> Void
     let startConversation: () -> Void
@@ -25,6 +26,7 @@ struct LiveSessionView: View {
     @State private var browsingPane: TranscriptPaneSide?
     @State private var returnToLatestRequest = UUID()
     @State private var returnToLatestTask: Task<Void, Never>?
+    @State private var installedLanguages = Set<LanguageOption>()
 
     var body: some View {
         GeometryReader { geometry in
@@ -106,6 +108,9 @@ struct LiveSessionView: View {
         }
         .task(id: translationPairID) {
             await rebuildTranslationConfiguration()
+        }
+        .task {
+            await refreshInstalledLanguages()
         }
         .translationTask(translationConfiguration) { session in
             await controller.runTranslationSession(session)
@@ -219,6 +224,16 @@ struct LiveSessionView: View {
                     }
                 }
             }
+            if supportedLanguages.isEmpty {
+                Text("No offline speech languages are installed.")
+            }
+            Divider()
+            Text("Download languages in Settings → Offline language packs.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .onAppear {
+                    Task { await refreshInstalledLanguages() }
+                }
         } label: {
             HStack(spacing: 8) {
                 Text(language.name)
@@ -615,7 +630,17 @@ struct LiveSessionView: View {
     }
 
     private var supportedLanguages: [LanguageOption] {
-        [.english, .simplifiedChinese]
+        LanguageOption.alphabeticallySorted.filter { installedLanguages.contains($0) }
+    }
+
+    private func refreshInstalledLanguages() async {
+        var refreshed = Set<LanguageOption>()
+        for language in LanguageOption.alphabeticallySorted {
+            if (await readiness.speechModelState(for: language)).isReady {
+                refreshed.insert(language)
+            }
+        }
+        installedLanguages = refreshed
     }
 }
 
@@ -706,8 +731,9 @@ private struct InlineTranscriptPane: View {
                     .onChange(of: latestID) {
                         scrollToLatest(using: proxy)
                     }
-                    .onChange(of: captions) {
-                        scrollToLatest(using: proxy)
+                    .onChange(of: captions.last) { oldValue, newValue in
+                        guard oldValue?.id == newValue?.id else { return }
+                        scrollToLatest(using: proxy, animated: false)
                     }
                 }
             }
@@ -757,10 +783,17 @@ private struct InlineTranscriptPane: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func scrollToLatest(using proxy: ScrollViewProxy) {
+    private func scrollToLatest(using proxy: ScrollViewProxy, animated: Bool = true) {
         guard let latestID else { return }
-        withAnimation(.smooth(duration: 0.2)) {
+        let scroll = {
             proxy.scrollTo(latestID, anchor: .bottom)
+        }
+        if animated {
+            withAnimation(.smooth(duration: 0.2)) {
+                scroll()
+            }
+        } else {
+            scroll()
         }
     }
 }
@@ -834,9 +867,10 @@ private struct TranscriptPane: View {
                         guard !isBrowsing else { return }
                         scrollToLatest(using: proxy)
                     }
-                    .onChange(of: captions) {
+                    .onChange(of: captions.last) { oldValue, newValue in
+                        guard oldValue?.id == newValue?.id else { return }
                         guard !isBrowsing else { return }
-                        scrollToLatest(using: proxy)
+                        scrollToLatest(using: proxy, animated: false)
                     }
                     .onChange(of: returnToLatestRequest) {
                         scrollToLatest(using: proxy)

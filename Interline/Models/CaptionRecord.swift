@@ -3,6 +3,9 @@ import SwiftData
 
 nonisolated enum TranslationState: String, Codable, Sendable {
     case queued
+    /// A replaceable translation of the recognizer's current volatile text.
+    /// Preview values are UI-only and are never persisted as caption records.
+    case preview
     case draft
     case refining
     case refined

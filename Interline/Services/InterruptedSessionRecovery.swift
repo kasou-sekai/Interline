@@ -12,7 +12,7 @@ enum InterruptedSessionRecovery {
             session.endedAt = session.startedAt.addingTimeInterval(max(0, lastTimestamp))
             for caption in session.captions {
                 switch caption.translationState {
-                case .queued:
+                case .queued, .preview:
                     caption.translatedText = String(localized: "Translation failed")
                     caption.translationState = .failed
                 case .draft, .refining:

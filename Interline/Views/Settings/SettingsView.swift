@@ -4,7 +4,6 @@ import SwiftUI
 struct SettingsView: View {
     @Bindable var readiness: ReadinessService
     @Bindable var liveController: LiveSessionController
-    let openPreparation: () -> Void
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
@@ -83,26 +82,7 @@ struct SettingsView: View {
                          : "Add one term per line. It applies to the next conversation.")
                 }
 
-                Section("Offline preparation") {
-                    Button(action: openPreparation) {
-                        LabeledContent {
-                            HStack(spacing: 7) {
-                                Text(readiness.coreOfflineReady ? "Ready" : "Action required")
-                                Image(systemName: "chevron.right")
-                                    .font(.caption.weight(.semibold))
-                            }
-                            .foregroundStyle(.secondary)
-                        } label: {
-                            Label(
-                                "Permissions and models",
-                                systemImage: readiness.coreOfflineReady
-                                    ? "checkmark.shield"
-                                    : "arrow.down.circle"
-                            )
-                        }
-                    }
-                    .buttonStyle(.plain)
-                }
+                languagePackSection
 
                 Section("Local data") {
                     Button("Clear all conversations", role: .destructive) {
@@ -189,6 +169,23 @@ struct SettingsView: View {
             Text("On-device AI benchmark")
         } footer: {
             Text("Run fixed examples on this phone to compare delay, CPU time, memory change, and thermal state for each context level.")
+        }
+    }
+
+    private var languagePackSection: some View {
+        Section {
+            NavigationLink {
+                LanguagePackManagementView(
+                    readiness: readiness,
+                    isConversationActive: liveController.isActive
+                )
+            } label: {
+                Label("Manage language packs", systemImage: "square.and.arrow.down")
+            }
+        } header: {
+            Text("Offline language packs")
+        } footer: {
+            Text("Download speech languages for offline transcription. iOS manages translation assets and may retain language data after it is released.")
         }
     }
 

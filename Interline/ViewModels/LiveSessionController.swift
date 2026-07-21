@@ -21,6 +21,24 @@ private struct TranslationJob {
     let confirmedTerms: [String]
 }
 
+/// Live recognition can revise a sentence much faster than TranslationSession
+/// can usefully translate it. Start quickly, then cap provisional work at a
+/// steady cadence while always translating the newest visible hypothesis.
+nonisolated struct ProvisionalTranslationPolicy: Sendable {
+    static let initialDelayMilliseconds: Int64 = 180
+    static let cadenceMilliseconds: Int64 = 450
+
+    static func isReady(_ text: String) -> Bool {
+        text.lazy.filter { $0.isLetter || $0.isNumber }.prefix(2).count >= 2
+    }
+
+    static func delayMilliseconds(lastEnqueue: Date?, now: Date) -> Int64 {
+        guard let lastEnqueue else { return initialDelayMilliseconds }
+        let elapsed = max(0, now.timeIntervalSince(lastEnqueue) * 1_000)
+        return max(0, cadenceMilliseconds - Int64(elapsed.rounded(.down)))
+    }
+}
+
 private struct RefinementCaptionJob {
     let captionID: UUID
     let source: String
@@ -146,6 +164,7 @@ final class LiveSessionController {
     private var translationLoopID: UUID?
     private var activeTranslationJob: TranslationJob?
     private var provisionalTranslationTask: Task<Void, Never>?
+    private var lastProvisionalTranslationEnqueue: Date?
     private var refinementQueue: [RefinementJob] = []
     private var activeRefinementJob: RefinementJob?
     private var isRefining = false
@@ -283,9 +302,7 @@ final class LiveSessionController {
         captions.removeAll(keepingCapacity: true)
         provisionalCaptionID = nil
         recentFinalSegmentKeys.removeAll(keepingCapacity: true)
-        provisionalTranslationTask?.cancel()
-        provisionalTranslationTask = nil
-        translationQueue.removeAll { !$0.isSourceStable }
+        cancelProvisionalTranslation(clearQueuedWork: true)
         archivedCaptionCount = 0
         savedCaptions.removeAll(keepingCapacity: true)
         recognitionQualityByCaption.removeAll(keepingCapacity: true)
@@ -357,10 +374,9 @@ final class LiveSessionController {
     func end() async {
         guard isActive, state != .ending else { return }
         state = .ending
+        cancelProvisionalTranslation(clearQueuedWork: true)
         timerTask?.cancel()
         timerTask = nil
-        provisionalTranslationTask?.cancel()
-        provisionalTranslationTask = nil
         await transcription.stop()
 
         let sessionID = sessionRecord?.id
@@ -463,7 +479,9 @@ final class LiveSessionController {
             captions[index].sourceText = update.text
             captions[index].isSourceStable = update.isFinal
             if sourceChanged {
-                captions[index].translationState = .queued
+                captions[index].translationState = update.isFinal
+                    ? .queued
+                    : (captions[index].translatedText.isEmpty ? .queued : .preview)
             }
         } else {
             // SpeechTranscriber can change a result's timestamp while stabilizing it.
@@ -497,8 +515,7 @@ final class LiveSessionController {
             return
         }
 
-        provisionalTranslationTask?.cancel()
-        provisionalTranslationTask = nil
+        cancelProvisionalTranslation(clearQueuedWork: true)
         provisionalCaptionID = nil
         captions.removeAll { !$0.isSourceStable }
         recentFinalSegmentKeys.append(update.segmentKey)
@@ -534,24 +551,46 @@ final class LiveSessionController {
     }
 
     private func scheduleProvisionalTranslation(for id: UUID) {
-        guard let caption = captions.first(where: { $0.id == id }) else { return }
-        let expectedSource = caption.sourceText
-        provisionalTranslationTask?.cancel()
+        guard provisionalTranslationTask == nil,
+              let live = captions.first(where: { $0.id == id }),
+              !live.isSourceStable,
+              ProvisionalTranslationPolicy.isReady(live.sourceText) else {
+            return
+        }
+
+        let delay = ProvisionalTranslationPolicy.delayMilliseconds(
+            lastEnqueue: lastProvisionalTranslationEnqueue,
+            now: .now
+        )
         provisionalTranslationTask = Task { [weak self] in
             do {
-                // Let the recognizer settle momentary word revisions before using
-                // the low-latency translation session for a live preview.
-                try await Task.sleep(for: .milliseconds(350))
+                if delay > 0 {
+                    try await Task.sleep(for: .milliseconds(delay))
+                } else {
+                    await Task.yield()
+                }
             } catch {
                 return
             }
-            guard let self,
+            guard let self else { return }
+            self.provisionalTranslationTask = nil
+            guard self.state == .listening || self.state == .paused,
                   let current = self.captions.first(where: { $0.id == id }),
                   !current.isSourceStable,
-                  current.sourceText == expectedSource else {
+                  ProvisionalTranslationPolicy.isReady(current.sourceText) else {
                 return
             }
+            self.lastProvisionalTranslationEnqueue = .now
             self.enqueueTranslation(for: id, isSourceStable: false)
+        }
+    }
+
+    private func cancelProvisionalTranslation(clearQueuedWork: Bool) {
+        provisionalTranslationTask?.cancel()
+        provisionalTranslationTask = nil
+        lastProvisionalTranslationEnqueue = nil
+        if clearQueuedWork {
+            translationQueue.removeAll { !$0.isSourceStable }
         }
     }
 
@@ -606,7 +645,11 @@ final class LiveSessionController {
                   live.isSourceStable == job.isSourceStable else {
                 return true
             }
-            updateCaption(id: job.captionID, translation: response.targetText, state: .draft)
+            updateCaption(
+                id: job.captionID,
+                translation: response.targetText,
+                state: job.isSourceStable ? .draft : .preview
+            )
             guard job.isSourceStable else { return true }
 
             guard aiRefinementPolicy.isEnabled else {

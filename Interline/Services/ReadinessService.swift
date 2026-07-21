@@ -51,8 +51,8 @@ final class ReadinessService {
     var microphone: ReadinessState = .checking
     var speechAuthorization: ReadinessState = .checking
     var appleIntelligence: ReadinessState = .checking
-    var chineseSpeech: ReadinessState = .checking
-    var englishSpeech: ReadinessState = .checking
+    var sourceSpeech: ReadinessState = .checking
+    var targetSpeech: ReadinessState = .checking
     var translation: ReadinessState = .checking
     var isWorking = false
     var isChecking = false
@@ -66,40 +66,43 @@ final class ReadinessService {
     var coreOfflineReady: Bool {
         microphone.isReady
             && speechAuthorization.isReady
-            && chineseSpeech.isReady
-            && englishSpeech.isReady
+            && sourceSpeech.isReady
+            && targetSpeech.isReady
             && translation.isReady
     }
 
-    func refresh() async {
+    func refresh(
+        source: LanguageOption = .english,
+        target: LanguageOption = .simplifiedChinese
+    ) async {
         if let refreshTask {
             await refreshTask.value
             return
         }
         let task = Task { [weak self] in
             guard let self else { return }
-            await self.performRefresh()
+            await self.performRefresh(source: source, target: target)
         }
         refreshTask = task
         await task.value
         refreshTask = nil
     }
 
-    private func performRefresh() async {
+    private func performRefresh(source: LanguageOption, target: LanguageOption) async {
         isChecking = true
         defer { isChecking = false }
         microphone = Self.microphoneState()
         speechAuthorization = Self.speechAuthorizationState()
         appleIntelligence = Self.appleIntelligenceState()
 
-        async let chinese = speechState(for: .simplifiedChinese)
-        async let english = speechState(for: .english)
+        async let sourceSpeechState = speechState(for: source)
+        async let targetSpeechState = speechState(for: target)
         async let translationState = translationState(
-            source: .english,
-            target: .simplifiedChinese
+            source: source,
+            target: target
         )
-        chineseSpeech = await chinese
-        englishSpeech = await english
+        self.sourceSpeech = await sourceSpeechState
+        self.targetSpeech = await targetSpeechState
         translation = await translationState
     }
 
@@ -122,44 +125,107 @@ final class ReadinessService {
         speechAuthorization = Self.speechAuthorizationState()
     }
 
-    func downloadSpeechModel(for language: LanguageOption) async {
-        guard !isWorking else { return }
+    func downloadSpeechModel(
+        for language: LanguageOption,
+        source: LanguageOption,
+        target: LanguageOption
+    ) async {
+        _ = await downloadSpeechModel(for: language)
+        await refresh(source: source, target: target)
+    }
+
+    @discardableResult
+    func downloadSpeechModel(for language: LanguageOption) async -> Bool {
+        guard !isWorking else { return false }
         isWorking = true
         lastError = nil
         defer { isWorking = false }
 
         do {
-            guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: language.locale) else {
+            guard let speechSupport = await speechSupport(for: language) else {
                 throw ReadinessError.unsupportedLanguage(language.name)
             }
-            let module = SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
-            if let request = try await AssetInventory.assetInstallationRequest(supporting: [module]) {
+            if let request = try await AssetInventory.assetInstallationRequest(
+                supporting: speechSupport.modules
+            ) {
                 try await request.downloadAndInstall()
             }
-            _ = try await AssetInventory.reserve(locale: locale)
-            await refresh()
+            _ = try await AssetInventory.reserve(locale: speechSupport.locale)
+            return true
         } catch {
             lastError = error.localizedDescription
-            await refresh()
+            return false
         }
     }
 
-    func markTranslationPrepared() async {
-        translation = await translationState(source: .english, target: .simplifiedChinese)
+    @discardableResult
+    func releaseSpeechModel(for language: LanguageOption) async -> Bool {
+        guard !isWorking else { return false }
+        isWorking = true
+        lastError = nil
+        defer { isWorking = false }
+
+        guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: language.locale) else {
+            lastError = String(localized: "Not supported by this system")
+            return false
+        }
+        return await AssetInventory.release(reservedLocale: locale)
+    }
+
+    func speechModelState(for language: LanguageOption) async -> ReadinessState {
+        await speechState(for: language)
+    }
+
+    func canReleaseSpeechModel(for language: LanguageOption) async -> Bool {
+        guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: language.locale) else {
+            return false
+        }
+        return await AssetInventory.reservedLocales.contains { $0.identifier == locale.identifier }
+    }
+
+    func markTranslationPrepared(source: LanguageOption, target: LanguageOption) async {
+        translation = await translationState(source: source, target: target)
     }
 
     private func speechState(for language: LanguageOption) async -> ReadinessState {
-        guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: language.locale) else {
+        guard let speechSupport = await speechSupport(for: language) else {
             return .unavailable(String(localized: "Not supported by this system"))
         }
-        let module = SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
-        switch await AssetInventory.status(forModules: [module]) {
+        switch await AssetInventory.status(forModules: speechSupport.modules) {
         case .installed: return .ready
         case .downloading: return .needsAction(String(localized: "Downloading"))
         case .supported: return .needsAction(String(localized: "Download required"))
         case .unsupported: return .unavailable(String(localized: "Not supported by this device"))
         @unknown default: return .unavailable(String(localized: "Unknown status"))
         }
+    }
+
+    /// Keep language-pack readiness aligned with the live transcription graph.
+    /// CJK packs include both the accurate long-form model and the incremental
+    /// system-dictation preview model when the locale supports it.
+    private func speechSupport(
+        for language: LanguageOption
+    ) async -> (locale: Locale, modules: [any SpeechModule])? {
+        guard let locale = await SpeechTranscriber.supportedLocale(
+            equivalentTo: language.locale
+        ) else {
+            return nil
+        }
+        var modules: [any SpeechModule] = [
+            SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
+        ]
+        if language.prefersIncrementalDictationPreview,
+           let dictationLocale = await DictationTranscriber.supportedLocale(
+               equivalentTo: language.locale
+           ) {
+            modules.append(
+                DictationTranscriber(
+                    locale: dictationLocale,
+                    preset: .progressiveShortDictation
+                )
+            )
+        }
+        return (locale, modules)
     }
 
     private func translationState(
@@ -188,7 +254,7 @@ final class ReadinessService {
         if statuses.contains(.unsupported) {
             return .unavailable(String(localized: "This language pair is not supported"))
         }
-        return .needsAction(String(localized: "The English and Chinese translation models are required"))
+        return .needsAction(String(localized: "The selected translation models are required"))
     }
 
     private static func microphoneState() -> ReadinessState {
