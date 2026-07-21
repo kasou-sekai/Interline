@@ -14,7 +14,7 @@ struct SettingsView: View {
     @AppStorage("showTranslationErrorNotifications") private var showErrorNotifications = true
     @State private var confirmClear = false
     @State private var clearMessage: String?
-    @State private var aiBenchmark = AIRefinementBenchmark()
+    @State private var aiBenchmark = OnboardingAIResponseBenchmark()
 
     var body: some View {
         NavigationStack {
@@ -24,7 +24,7 @@ struct SettingsView: View {
                         Text("Private, on-device translation")
                             .foregroundStyle(.secondary)
                     } label: {
-                        Label("Interline", systemImage: "character.bubble")
+                        Text("Interline")
                             .font(.headline)
                     }
                 }
@@ -38,30 +38,23 @@ struct SettingsView: View {
                         }
                         Slider(value: $fontScale, in: 0.55...1.4, step: 0.05) {
                             Text("Text size")
-                        } minimumValueLabel: {
-                            Image(systemName: "textformat.size.smaller")
-                        } maximumValueLabel: {
-                            Image(systemName: "textformat.size.larger")
                         }
-                        Text("A clear translation preview")
-                            .font(.system(size: 20 * fontScale, weight: .medium))
-                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
 
                     Toggle(isOn: $keepScreenAwake) {
-                        Label("Keep screen awake", systemImage: "sun.max")
+                        Text("Keep screen awake")
                     }
                 }
 
+                languagePackSection
                 aiRefinementSection
-                benchmarkSection
 
                 Section {
                     Toggle(isOn: $showStatusIndicator) {
-                        Label("Translation status lights", systemImage: "circlebadge.3.fill")
+                        Text("Translation status lights")
                     }
                     Toggle(isOn: $showErrorNotifications) {
-                        Label("Error notifications", systemImage: "exclamationmark.bubble")
+                        Text("Error notifications")
                     }
                 } header: {
                     Text("Live translation")
@@ -81,8 +74,6 @@ struct SettingsView: View {
                          ? "The glossary cannot be changed during an active conversation."
                          : "Add one term per line. It applies to the next conversation.")
                 }
-
-                languagePackSection
 
                 Section("Local data") {
                     Button("Clear all conversations", role: .destructive) {
@@ -107,6 +98,11 @@ struct SettingsView: View {
             .onDisappear {
                 applyAIRefinementIntensity()
             }
+            .onChange(of: aiBenchmark.recommendedLevel) { _, recommendation in
+                guard let recommendation, readiness.isAppleIntelligenceReady else { return }
+                aiRefinementIntensity = recommendation
+                applyAIRefinementIntensity()
+            }
             .confirmationDialog("Clear all local conversations?", isPresented: $confirmClear) {
                 Button("Clear permanently", role: .destructive, action: clearAll)
                 Button("Cancel", role: .cancel) {}
@@ -115,6 +111,11 @@ struct SettingsView: View {
                 Button("OK") { clearMessage = nil }
             } message: {
                 Text(clearMessage ?? "")
+            }
+            .alert("AI test failed", isPresented: aiTestErrorPresented) {
+                Button("OK") { aiBenchmark.errorMessage = nil }
+            } message: {
+                Text(aiBenchmark.errorMessage ?? "")
             }
         }
         .background(Color.black)
@@ -147,28 +148,45 @@ struct SettingsView: View {
                     }
                 )
                 .accessibilityLabel("AI refinement")
+                .disabled(!readiness.isAppleIntelligenceReady || aiBenchmark.isRunning)
                 Text(aiPolicySummary)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
+
+                if requiresHighPerformance {
+                    Text("This setting requires more phone performance and may cause the device to become warm while Interline is running.")
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                }
+
+                if readiness.isAppleIntelligenceReady {
+                    Button {
+                        Task {
+                            await aiBenchmark.run(targetLanguage: liveController.targetLanguage)
+                        }
+                    } label: {
+                        Text(aiBenchmark.results.isEmpty ? "Test on-device AI" : "Test again")
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 50)
+                    }
+                    .buttonStyle(.glassProminent)
+                    .buttonBorderShape(.capsule)
+                    .disabled(aiBenchmark.isRunning || liveController.isActive)
+
+                    if aiBenchmark.isRunning {
+                        ProgressView()
+                            .frame(maxWidth: .infinity)
+                    }
+
+                    if let recommendation = aiBenchmark.recommendedLevel {
+                        Text("Recommended AI intensity: \(recommendation)%. Based on \(aiBenchmark.totalElapsedSeconds, format: .number.precision(.fractionLength(1))) seconds and a normal speaking speed of 150 words per minute.")
+                            .font(.footnote)
+                            .foregroundStyle(.mint)
+                    }
+                }
             }
         } header: {
             Text("Apple Intelligence")
-        } footer: {
-            Text("The slider balances translation quality, context, and on-device heat.")
-        }
-    }
-
-    private var benchmarkSection: some View {
-        Section {
-            NavigationLink {
-                AIRefinementBenchmarkView(benchmark: aiBenchmark)
-            } label: {
-                Label("Measure AI refinement", systemImage: "gauge.with.dots.needle.67percent")
-            }
-        } header: {
-            Text("On-device AI benchmark")
-        } footer: {
-            Text("Run fixed examples on this phone to compare delay, CPU time, memory change, and thermal state for each context level.")
         }
     }
 
@@ -180,7 +198,7 @@ struct SettingsView: View {
                     isConversationActive: liveController.isActive
                 )
             } label: {
-                Label("Manage language packs", systemImage: "square.and.arrow.down")
+                Text("Manage language packs")
             }
         } header: {
             Text("Offline language packs")
@@ -194,6 +212,20 @@ struct SettingsView: View {
             get: { Double(aiRefinementIntensity) },
             set: { aiRefinementIntensity = Int($0.rounded()) }
         )
+    }
+
+    private var aiTestErrorPresented: Binding<Bool> {
+        Binding(
+            get: { aiBenchmark.errorMessage != nil },
+            set: { if !$0 { aiBenchmark.errorMessage = nil } }
+        )
+    }
+
+    private var requiresHighPerformance: Bool {
+        if case .everySentence = AIRefinementPolicy(level: aiRefinementIntensity).kind {
+            return true
+        }
+        return false
     }
 
     private func applyAIRefinementIntensity() {

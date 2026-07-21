@@ -74,6 +74,31 @@ nonisolated enum LanguageOption: String, CaseIterable, Codable, Identifiable, Se
         allCases.sorted { $0.alphabeticalName < $1.alphabeticalName }
     }
 
+    /// Best supported match for the device's current preferred language.
+    static func devicePreferred(
+        from preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> Self {
+        for identifier in preferredLanguages {
+            if let exact = Self(rawValue: identifier) { return exact }
+            let language = Locale(identifier: identifier).language
+            if language.languageCode == .chinese {
+                let script = language.script?.identifier.lowercased() ?? ""
+                let lowered = identifier.lowercased()
+                if script.contains("hant") || lowered.contains("hant")
+                    || lowered.contains("-tw") || lowered.contains("-hk") {
+                    return .traditionalChinese
+                }
+                return .simplifiedChinese
+            }
+            if let match = allCases.first(where: {
+                $0.locale.language.languageCode == language.languageCode
+            }) {
+                return match
+            }
+        }
+        return .english
+    }
+
     var locale: Locale { Locale(identifier: rawValue) }
     var language: Locale.Language { locale.language }
 

@@ -201,6 +201,12 @@
     "AI batch refined" : {
 
     },
+    "AI intensity" : {
+
+    },
+    "AI intensity has been set to 0%. System translation remains available." : {
+
+    },
     "AI refined" : {
 
     },
@@ -240,6 +246,12 @@
           }
         }
       }
+    },
+    "Allow access" : {
+
+    },
+    "Allow Access" : {
+
     },
     "Allow microphone and speech recognition" : {
       "localizations" : {
@@ -428,6 +440,9 @@
         }
       }
     },
+    "Choose a first language different from this device's language (%@)." : {
+
+    },
     "Choose languages" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -438,6 +453,9 @@
           }
         }
       }
+    },
+    "Choose one or more offline speech packs. The first selected language becomes your input language." : {
+
     },
     "Choose the languages below, then tap Start." : {
       "extractionState" : "stale",
@@ -584,6 +602,7 @@
       }
     },
     "Continue" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -768,6 +787,9 @@
           }
         }
       }
+    },
+    "Download languages" : {
+
     },
     "Download languages in Settings → Offline language packs." : {
       "localizations" : {
@@ -1124,6 +1146,9 @@
         }
       }
     },
+    "Interline needs these permissions for live, on-device captions." : {
+
+    },
     "iOS decides whether to retain or reclaim the released speech asset." : {
       "localizations" : {
         "zh-Hans" : {
@@ -1384,6 +1409,9 @@
     "More actions" : {
 
     },
+    "Next" : {
+
+    },
     "No conversations yet" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1489,6 +1517,9 @@
       }
     },
     "On-device language models" : {
+
+    },
+    "One or more language packs could not be downloaded." : {
 
     },
     "One real refinement with %lld fixed preceding captions." : {
@@ -1823,6 +1854,16 @@
         }
       }
     },
+    "Recommended AI intensity: %lld%%. Based on %@ seconds and a normal speaking speed of 150 words per minute." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Recommended AI intensity: %1$lld%%. Based on %2$@ seconds and a normal speaking speed of 150 words per minute."
+          }
+        }
+      }
+    },
     "Refine every %lld sentences or %lld words." : {
       "localizations" : {
         "en" : {
@@ -1973,6 +2014,7 @@
 
     },
     "Set up Interline" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -1991,6 +2033,9 @@
           }
         }
       }
+    },
+    "Setup failed" : {
+
     },
     "Show each language in its own area." : {
       "extractionState" : "stale",
@@ -2247,6 +2292,9 @@
     "Test again" : {
 
     },
+    "Test on-device AI" : {
+
+    },
     "Text size" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2444,6 +2492,9 @@
     "Transcription" : {
 
     },
+    "Translate three sentences to measure this phone's response time and tune AI intensity." : {
+
+    },
     "Translating" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -2591,6 +2642,9 @@
           }
         }
       }
+    },
+    "Tune on-device AI" : {
+
     },
     "Unable to clean up the failed conversation: %@" : {
       "localizations" : {
@@ -2748,6 +2802,9 @@
           }
         }
       }
+    },
+    "Welcome to" : {
+
     },
     "ZH" : {
       "extractionState" : "stale",

@@ -6,6 +6,9 @@ struct RootView: View {
     @State private var readiness = ReadinessService()
     @State private var liveController = LiveSessionController()
     @AppStorage("hasCompletedInitialPreparation") private var hasCompletedInitialPreparation = false
+    @AppStorage("aiRefinementIntensity") private var aiRefinementIntensity = 75
+    @AppStorage("preferredSourceLanguage") private var preferredSourceLanguage = LanguageOption.english.rawValue
+    @AppStorage("preferredTargetLanguage") private var preferredTargetLanguage = LanguageOption.simplifiedChinese.rawValue
     @State private var isMenuPresented = false
     @State private var showPreparation = false
     @State private var showSettings = false
@@ -28,6 +31,7 @@ struct RootView: View {
                     Task { await startAfterCheckingReadiness() }
                 }
             )
+            .id(hasCompletedInitialPreparation)
             .allowsHitTesting(!isMenuPresented)
             .accessibilityHidden(isMenuPresented)
 
@@ -62,7 +66,14 @@ struct RootView: View {
         .animation(.smooth(duration: 0.28), value: isMenuPresented)
         .task {
             recoverInterruptedSessions()
-            await readiness.refresh()
+            if hasCompletedInitialPreparation {
+                liveController.sourceLanguage = LanguageOption(rawValue: preferredSourceLanguage) ?? .english
+                liveController.targetLanguage = LanguageOption(rawValue: preferredTargetLanguage) ?? .simplifiedChinese
+            }
+            await readiness.refresh(
+                source: liveController.sourceLanguage,
+                target: liveController.targetLanguage
+            )
         }
         .alert("Local data", isPresented: recoveryErrorPresented) {
             Button("OK") { recoveryError = nil }
@@ -75,14 +86,16 @@ struct RootView: View {
                 set: { if !$0 { hasCompletedInitialPreparation = true } }
             )
         ) {
-            PreparationView(
-                readiness: readiness,
-                sourceLanguage: .english,
-                targetLanguage: .simplifiedChinese,
-                isFirstRun: true
-            ) {
+            InitialOnboardingView(readiness: readiness) { source, target, aiIntensity in
+                liveController.sourceLanguage = source
+                liveController.targetLanguage = target
+                preferredSourceLanguage = source.rawValue
+                preferredTargetLanguage = target.rawValue
+                self.aiRefinementIntensity = aiIntensity
+                liveController.configureAIRefinement(level: aiIntensity)
                 hasCompletedInitialPreparation = true
             }
+            .interactiveDismissDisabled()
         }
         .sheet(item: $selectedSession) { session in
             NavigationStack {
@@ -98,8 +111,7 @@ struct RootView: View {
             PreparationView(
                 readiness: readiness,
                 sourceLanguage: liveController.sourceLanguage,
-                targetLanguage: liveController.targetLanguage,
-                isFirstRun: false
+                targetLanguage: liveController.targetLanguage
             )
                 .preferredColorScheme(.dark)
         }

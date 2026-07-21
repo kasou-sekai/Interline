@@ -6,8 +6,6 @@ struct PreparationView: View {
     @Bindable var readiness: ReadinessService
     let sourceLanguage: LanguageOption
     let targetLanguage: LanguageOption
-    var isFirstRun = false
-    var onComplete: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
     @State private var translationConfiguration: TranslationSession.Configuration?
@@ -74,20 +72,6 @@ struct PreparationView: View {
                         }
                     }
                     ReadinessLine(
-                        icon: "text.bubble",
-                        titleText: String(localized: "Speech model: \(targetLanguage.name)"),
-                        state: readiness.targetSpeech,
-                        actionTitle: readiness.targetSpeech.isReady ? nil : "Download"
-                    ) {
-                        Task {
-                            await readiness.downloadSpeechModel(
-                                for: targetLanguage,
-                                source: sourceLanguage,
-                                target: targetLanguage
-                            )
-                        }
-                    }
-                    ReadinessLine(
                         icon: "translate",
                         titleText: String(localized: "Translation: \(sourceLanguage.name) → \(targetLanguage.name)"),
                         state: readiness.translation,
@@ -111,7 +95,7 @@ struct PreparationView: View {
 
                 if readiness.coreOfflineReady {
                     Section {
-                        Button(isFirstRun ? "Continue" : "Done", action: complete)
+                        Button("Done", action: complete)
                             .buttonStyle(.glassProminent)
                             .buttonBorderShape(.capsule)
                             .frame(maxWidth: .infinity)
@@ -127,13 +111,11 @@ struct PreparationView: View {
             }
             .scrollContentBackground(.hidden)
             .background(Color.black)
-            .navigationTitle(isFirstRun ? "Set up Interline" : "Offline preparation")
+            .navigationTitle("Offline preparation")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                if !isFirstRun {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Close") { dismiss() }
-                    }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { dismiss() }
                 }
             }
             .overlay {
@@ -177,7 +159,6 @@ struct PreparationView: View {
     }
 
     private func complete() {
-        onComplete?()
         dismiss()
     }
 

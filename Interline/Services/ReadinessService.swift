@@ -67,9 +67,10 @@ final class ReadinessService {
         microphone.isReady
             && speechAuthorization.isReady
             && sourceSpeech.isReady
-            && targetSpeech.isReady
             && translation.isReady
     }
+
+    var isAppleIntelligenceReady: Bool { appleIntelligence.isReady }
 
     func refresh(
         source: LanguageOption = .english,
@@ -245,13 +246,9 @@ final class ReadinessService {
             from: source.language,
             to: target.language
         )
-        async let reverse = availability.status(
-            from: target.language,
-            to: source.language
-        )
-        let statuses = await [forward, reverse]
-        if statuses.allSatisfy({ $0 == .installed }) { return .ready }
-        if statuses.contains(.unsupported) {
+        let status = await forward
+        if status == .installed { return .ready }
+        if status == .unsupported {
             return .unavailable(String(localized: "This language pair is not supported"))
         }
         return .needsAction(String(localized: "The selected translation models are required"))
