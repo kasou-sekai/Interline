@@ -51,21 +51,16 @@ struct SettingsView: View {
                 aiRefinementSection
 
                 Section {
-                    Toggle(isOn: $showStatusIndicator) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("Translation status lights")
-                            Text("Show the live status of system translation and AI refinement.")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
                     Toggle(isOn: $showErrorNotifications) {
                         Text("Error notifications")
                     }
+                    Toggle("Translation status lights", isOn: $showStatusIndicator)
+                    TranslationStatusLegend()
+                        .padding(.vertical, 4)
                 } header: {
                     Text("Live translation")
                 } footer: {
-                    Text("Status lights show refinement progress. Error notifications disappear automatically after a few seconds.")
+                    Text("Error notifications disappear automatically after a few seconds.")
                 }
 
                 Section {

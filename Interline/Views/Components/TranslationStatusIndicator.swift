@@ -29,3 +29,27 @@ struct TranslationStatusIndicator: View {
         }
     }
 }
+
+struct TranslationStatusLegend: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            legendRow(color: .blue, text: "Blue — live rough translation")
+            legendRow(color: .orange, text: "Orange — waiting for translation or AI refinement")
+            legendRow(color: .green, text: "Green — AI refinement complete")
+            legendRow(color: .red, text: "Red — refinement unavailable or translation failed")
+        }
+        .font(.footnote)
+        .foregroundStyle(.secondary)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func legendRow(color: Color, text: LocalizedStringKey) -> some View {
+        HStack(spacing: 9) {
+            Image(systemName: "circle.fill")
+                .font(.system(size: 8, weight: .semibold))
+                .foregroundStyle(color)
+                .accessibilityHidden(true)
+            Text(text)
+        }
+    }
+}
