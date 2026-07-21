@@ -20,27 +20,23 @@ actor ConversationSummarizer {
 
     func summarize(
         _ items: [ConversationTranscriptItem],
-        sourceLanguage: LanguageOption,
         targetLanguage: LanguageOption
     ) async -> ConversationSummaryOutput? {
-        guard !items.isEmpty,
+        let transcript = Self.targetLanguageTranscript(from: items)
+        guard !transcript.isEmpty,
               case .available = SystemLanguageModel.default.availability else {
             return nil
         }
 
-        let transcript = items.enumerated().map { index, item in
-            let translation = item.translation.isEmpty ? "(no translation)" : item.translation
-            return """
-            [\(index + 1)] Source: \(item.source)
-            Translation: \(translation)
-            """
-        }
         var summaries = split(transcript, maximumLength: maximumChunkLength)
 
         if summaries.count > 1 {
             var compressed: [String] = []
             for chunk in summaries {
-                guard let summary = await summarizeChunk(chunk) else { return nil }
+                guard let summary = await summarizeChunk(
+                    chunk,
+                    targetLanguage: targetLanguage
+                ) else { return nil }
                 compressed.append(summary)
             }
             summaries = compressed
@@ -49,7 +45,10 @@ actor ConversationSummarizer {
                 let groups = split(summaries, maximumLength: maximumChunkLength)
                 var nextLevel: [String] = []
                 for group in groups {
-                    guard let summary = await summarizeChunk(group) else { return nil }
+                    guard let summary = await summarizeChunk(
+                        group,
+                        targetLanguage: targetLanguage
+                    ) else { return nil }
                     nextLevel.append(summary)
                 }
                 summaries = nextLevel
@@ -57,16 +56,15 @@ actor ConversationSummarizer {
         }
 
         let instructions = """
-        Create a faithful title and summary for a completed bilingual conversation.
+        Create a faithful title and summary using only the supplied target-language translation.
         Cover the entire conversation. Preserve important facts, decisions, names, numbers, and follow-up actions without inventing details.
-        Use the language that best matches the conversation and is most useful to its participants.
+        Write both the title and summary only in the target language identified by BCP-47 tag \(targetLanguage.rawValue).
         Return only the requested structured output.
         """
         let prompt = """
-        Spoken language: \(sourceLanguage.rawValue)
-        Translation language: \(targetLanguage.rawValue)
+        Target language: \(targetLanguage.rawValue)
 
-        COMPLETE CONVERSATION OR HIERARCHICAL SUMMARIES:
+        COMPLETE TARGET-LANGUAGE TRANSLATION OR TARGET-LANGUAGE HIERARCHICAL SUMMARIES:
         \(summaries.joined(separator: "\n\n"))
         """
 
@@ -85,10 +83,14 @@ actor ConversationSummarizer {
         }
     }
 
-    private func summarizeChunk(_ chunk: String) async -> String? {
+    private func summarizeChunk(
+        _ chunk: String,
+        targetLanguage: LanguageOption
+    ) async -> String? {
         let instructions = """
-        Summarize every part of this conversation segment faithfully and compactly.
+        Summarize every part of this target-language conversation segment faithfully and compactly.
         Preserve decisions, names, numbers, important facts, and follow-up actions.
+        Write only in the language identified by BCP-47 tag \(targetLanguage.rawValue).
         Do not add facts or commentary. Return only the summary.
         """
         do {
@@ -131,5 +133,18 @@ actor ConversationSummarizer {
 
     nonisolated private static func clean(_ text: String) -> String {
         text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    nonisolated static func targetLanguageTranscript(
+        from items: [ConversationTranscriptItem]
+    ) -> [String] {
+        items.compactMap { item in
+            let translation = clean(item.translation)
+            return translation.isEmpty ? nil : translation
+        }
+        .enumerated()
+        .map { index, translation in
+            "[\(index + 1)] \(translation)"
+        }
     }
 }

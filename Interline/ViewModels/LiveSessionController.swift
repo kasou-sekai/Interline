@@ -416,7 +416,6 @@ final class LiveSessionController {
             }
             if let result = await summarizer.summarize(
                 transcript,
-                sourceLanguage: record.sourceLanguage,
                 targetLanguage: record.targetLanguage
             ) {
                 record.title = result.title

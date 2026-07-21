@@ -214,10 +214,7 @@ struct SessionDetailView: View {
             HStack {
                 if let audioURL {
                     Button {
-                        player.seek(to: caption.timestamp, url: audioURL)
-                        highlightedCaptionID = caption.id
-                        returnToCurrentTask?.cancel()
-                        isBrowsingTranscript = false
+                        seek(to: caption, audioURL: audioURL)
                     } label: {
                         Label(
                             AppFormatters.timestamp(caption.timestamp),
@@ -249,6 +246,12 @@ struct SessionDetailView: View {
             }
         }
         .padding(14)
+        .contentShape(.rect)
+        .onTapGesture {
+            if let audioURL {
+                seek(to: caption, audioURL: audioURL)
+            }
+        }
         .background(
             isHighlighted ? Color.accentColor.opacity(0.18) : Color.white.opacity(0.055),
             in: .rect(cornerRadius: 14)
@@ -258,6 +261,13 @@ struct SessionDetailView: View {
                 .stroke(isHighlighted ? Color.accentColor.opacity(0.8) : .clear, lineWidth: 1)
         }
         .animation(.easeInOut(duration: 0.2), value: isHighlighted)
+    }
+
+    private func seek(to caption: CaptionRecord, audioURL: URL) {
+        player.seek(to: caption.timestamp, url: audioURL)
+        highlightedCaptionID = caption.id
+        returnToCurrentTask?.cancel()
+        isBrowsingTranscript = false
     }
 
     private func captionID(at time: TimeInterval) -> UUID? {
@@ -294,7 +304,7 @@ struct SessionDetailView: View {
             withAnimation(.smooth(duration: 0.2)) {
                 isBrowsingTranscript = true
             }
-        } else if wasUserScrolling, newPhase == .idle {
+        } else if wasUserScrolling, newPhase == .idle, player.isPlaying {
             scheduleReturnToCurrent(using: proxy)
         }
     }
@@ -307,19 +317,17 @@ struct SessionDetailView: View {
             } catch {
                 return
             }
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, player.isPlaying else { return }
             returnToCurrentSentence(using: proxy)
         }
     }
 
     private func returnToCurrentSentence(using proxy: ScrollViewProxy) {
         returnToCurrentTask?.cancel()
-        let id = highlightedCaptionID ?? captionID(at: player.currentTime) ?? captions.last?.id
+        guard let id = highlightedCaptionID ?? captionID(at: player.currentTime) else { return }
         withAnimation(.smooth(duration: 0.25)) {
             isBrowsingTranscript = false
-            if let id {
-                proxy.scrollTo(id, anchor: .center)
-            }
+            proxy.scrollTo(id, anchor: .center)
         }
     }
 

@@ -970,6 +970,21 @@ struct InterlineTests {
     }
 
     @Test
+    func testConversationSummaryInputUsesOnlyTargetLanguageText() {
+        let transcript = ConversationSummarizer.targetLanguageTranscript(from: [
+            ConversationTranscriptItem(source: "Discuss the launch date.", translation: "讨论发布日期。"),
+            ConversationTranscriptItem(source: "This source has no translation.", translation: "  "),
+            ConversationTranscriptItem(source: "Launch on Friday.", translation: "星期五发布。")
+        ])
+
+        #expect(transcript == [
+            "[1] 讨论发布日期。",
+            "[2] 星期五发布。"
+        ])
+        #expect(!transcript.joined().contains("launch"))
+    }
+
+    @Test
     func testSubtitleExporterUsesSRTTimestampsAndCaptionOrder() {
         let session = SessionRecord(
             title: "Subtitles",
