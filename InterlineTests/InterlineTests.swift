@@ -234,6 +234,113 @@ struct InterlineTests {
     }
 
     @Test
+    func testJapaneseQuestionEndingDoesNotBecomeASeparateCaption() {
+        var segmenter = StableCaptionSegmenter(language: .japanese)
+        let prefix = "君が目のせた光の影がどんな"
+
+        #expect(segmenter.appendFinalPhrase(
+            prefix,
+            timestamp: 0,
+            endTimestamp: 1.4
+        ).isEmpty)
+        #expect(segmenter.appendFinalPhrase(
+            "か。",
+            timestamp: 1.45,
+            endTimestamp: 1.7
+        ).isEmpty)
+        #expect(segmenter.flushTerminalIfNeeded()?.text == "\(prefix)か。")
+    }
+
+    @Test
+    func testJapaneseHardLimitWaitsForLookaheadBeforeSplittingAWord() {
+        var segmenter = StableCaptionSegmenter(language: .japanese)
+        let firstFragment = String(repeating: "これは", count: 8)
+        let secondFragment = String(repeating: "あれは", count: 6) + "感"
+        let prefix = firstFragment + secondFragment
+
+        #expect(prefix.count > 42)
+        #expect(segmenter.appendFinalPhrase(
+            firstFragment,
+            timestamp: 0,
+            endTimestamp: 1.5
+        ).isEmpty)
+        #expect(segmenter.appendFinalPhrase(
+            secondFragment,
+            timestamp: 1.55,
+            endTimestamp: 3
+        ).isEmpty)
+        #expect(segmenter.appendFinalPhrase(
+            "情を知ってしまった。",
+            timestamp: 3.05,
+            endTimestamp: 4
+        ).isEmpty)
+        #expect(segmenter.flushTerminalIfNeeded()?.text == "\(prefix)情を知ってしまった。")
+    }
+
+    @Test
+    func testJapaneseVerbEndingStaysWithItsFollowingConjugation() {
+        var segmenter = StableCaptionSegmenter(language: .japanese)
+        let prefix = "窓に飾った映画をなぞって一人で家を旅し"
+
+        #expect(segmenter.appendFinalPhrase(
+            prefix,
+            timestamp: 0,
+            endTimestamp: 1.8
+        ).isEmpty)
+        #expect(segmenter.appendFinalPhrase(
+            "て、そして",
+            timestamp: 1.85,
+            endTimestamp: 2.2
+        ).isEmpty)
+        #expect(segmenter.flushPendingIfNeeded()?.text == "\(prefix)て、そして")
+    }
+
+    @Test
+    func testBufferedSpeechStartsANewCaptionAfterTwoSeconds() {
+        var segmenter = StableCaptionSegmenter(language: .japanese)
+        let first = "いつもと同じスペースで歩く"
+
+        #expect(segmenter.appendFinalPhrase(
+            first,
+            timestamp: 0,
+            endTimestamp: 1.2
+        ).isEmpty)
+        let updates = segmenter.appendFinalPhrase(
+            "街に二人の影が並ぶ",
+            timestamp: 1.25,
+            endTimestamp: 2.05
+        )
+
+        #expect(updates.map(\.text) == [first])
+        #expect(segmenter.flushPendingIfNeeded()?.text == "街に二人の影が並ぶ")
+    }
+
+    @Test
+    func testTwoSecondBufferTimeoutStillWaitsForASafeJapaneseBoundary() {
+        var segmenter = StableCaptionSegmenter(language: .japanese)
+        let prefix = "窓に飾った映画をなぞって一人で家を旅し"
+
+        #expect(segmenter.appendFinalPhrase(
+            prefix,
+            timestamp: 0,
+            endTimestamp: 1.8
+        ).isEmpty)
+        #expect(segmenter.appendFinalPhrase(
+            "て、そして",
+            timestamp: 1.85,
+            endTimestamp: 2.15
+        ).isEmpty)
+        let updates = segmenter.appendFinalPhrase(
+            "次の景色を見る",
+            timestamp: 2.2,
+            endTimestamp: 2.8
+        )
+
+        #expect(updates.map(\.text) == ["\(prefix)て、そして"])
+        #expect(segmenter.flushPendingIfNeeded()?.text == "次の景色を見る")
+    }
+
+    @Test
     func testLongChineseSentencePrefersNativeClausePunctuationWhenItMustSplit() {
         var segmenter = StableCaptionSegmenter(language: .simplifiedChinese)
         let sentence = "我们先检查实时识别的稳定性，然后根据语言特点调整词语边界，最后再验证每一个完整句子的显示效果。"
@@ -406,6 +513,61 @@ struct InterlineTests {
     }
 
     @Test
+    func testJapanesePreviewAssemblerRemovesFuzzyDuplicateOfAccurateCaption() {
+        var assembler = ProvisionalTranscriptAssembler(language: .japanese)
+        let accurate = "思い出の中に折れる前にこの場所でさよなら。"
+        let preview = "。思い出の中に溺れる前に、この場所でさよなら。"
+
+        #expect(assembler.append(
+            preview,
+            timestamp: 0,
+            endTimestamp: 4.2,
+            isFinal: false
+        ) != nil)
+
+        #expect(assembler.advanceFinalizedThrough(
+            4,
+            matching: accurate
+        ) == nil)
+    }
+
+    @Test
+    func testJapanesePreviewReconciliationKeepsOnlyTheNewTail() {
+        var assembler = ProvisionalTranscriptAssembler(language: .japanese)
+        let accurate = "思い出の中に折れる前にこの場所でさよなら。"
+        let preview = "思い出の中に溺れる前に、この場所でさよなら。次の歌詞が始まる"
+
+        #expect(assembler.append(
+            preview,
+            timestamp: 0,
+            endTimestamp: 5,
+            isFinal: false
+        ) != nil)
+
+        let remaining = assembler.advanceFinalizedThrough(4, matching: accurate)
+        #expect(remaining?.text == "次の歌詞が始まる")
+        #expect(remaining?.timestamp == 4)
+    }
+
+    @Test
+    func testJapanesePreviewReconciliationDoesNotRemoveALaterRepeatedLine() {
+        var assembler = ProvisionalTranscriptAssembler(language: .japanese)
+        let repeated = "この場所でさよなら。"
+
+        #expect(assembler.append(
+            repeated,
+            timestamp: 4.5,
+            endTimestamp: 5.5,
+            isFinal: false
+        ) != nil)
+
+        #expect(assembler.advanceFinalizedThrough(
+            4,
+            matching: repeated
+        )?.text == repeated)
+    }
+
+    @Test
     func testChinesePreviewAssemblerWrapsWithoutDroppingText() {
         var assembler = ProvisionalTranscriptAssembler(language: .simplifiedChinese)
         let text = "我们正在测试一段持续增长的中文实时字幕确保它不会挤成难以阅读的一大块文字"
@@ -419,6 +581,25 @@ struct InterlineTests {
 
         #expect(snapshot?.text.contains("\n") == true)
         #expect(snapshot?.text.replacingOccurrences(of: "\n", with: "") == text)
+    }
+
+    @Test
+    func testJapanesePreviewWrapDoesNotSplitAWordOrOrphanItsEnding() {
+        var assembler = ProvisionalTranscriptAssembler(language: .japanese)
+        let text = "君が持ってきた漫画をくれて知らない名前の花、今日はまだ来ないかな初めての感情を知ってしまった。"
+
+        let snapshot = assembler.append(
+            text,
+            timestamp: 0,
+            endTimestamp: 4,
+            isFinal: false
+        )
+        let displayed = snapshot?.text ?? ""
+
+        #expect(displayed.contains("\n"))
+        #expect(displayed.replacingOccurrences(of: "\n", with: "") == text)
+        #expect(!displayed.contains("感\n情"))
+        #expect(!displayed.contains("どんな\nか"))
     }
 
     @Test

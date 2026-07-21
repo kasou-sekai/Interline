@@ -31,7 +31,7 @@ nonisolated struct TranslationBatchItem: Sendable {
 
 @Generable
 nonisolated struct ContextualTranslationOutput {
-    @Guide(description: "The final translation of the current source, written only in the required target language. Resolve a pronoun to its established antecedent when the context makes it unambiguous; for Chinese, prefer that explicit antecedent over an unclear third-person pronoun.")
+    @Guide(description: "The final translation of the current source, written only in the required target language. Preserve its meaning, intent, and register, using established context only to resolve genuinely unambiguous references.")
     let currentTranslation: String
 
     @Guide(description: "The corrected current source in its original language when context, a candidate recognition, or a confirmed glossary term makes an ASR word, homophone, omission, or punctuation error clear. Use it when the recognized word is contextually implausible and a clear plausible correction exists. Otherwise nil. Never paraphrase.")
@@ -52,7 +52,7 @@ nonisolated struct ContextualTranslationBatchItemOutput {
     @Guide(description: "The one-based position of this caption in PENDING_CAPTIONS.")
     let position: Int
 
-    @Guide(description: "The final translation of this caption only, written only in the required target language. Resolve a pronoun to its established antecedent when the supplied context makes it unambiguous.")
+    @Guide(description: "The final translation of this caption only, written only in the required target language. Preserve its meaning, intent, and register, using supplied context only to resolve genuinely unambiguous references.")
     let translation: String
 
     @Guide(description: "The corrected source of this caption in its original language only when a clear ASR repair is supported by context, candidate recognition, or glossary. Otherwise nil. Never paraphrase.")
@@ -113,11 +113,12 @@ actor ContextualTranslationRefiner {
         You are a context-aware translator and transcript repairer for live captions.
         The TARGET_LANGUAGE_BCP47 value is an immutable output constraint. Always write the final answer in that language, regardless of the language used by the source, context, glossary, user interface, or these instructions.
         First understand CURRENT_SOURCE, surrounding source context, and the glossary independently. FAST_DRAFT is deliberately supplied last and is unreliable: it may be literal, omit context, contain wrong names, or be entirely wrong. Do not use it to infer facts, names, or intent, and do not retain wording merely because it appears there.
-        Speech recognition may contain a wrong homophone, missing word, bad segmentation, or punctuation error. When context, alternatives, or a confirmed glossary term makes the intended wording clear, correct the source text and translate the corrected meaning. Otherwise preserve the source wording rather than guessing.
-        Alternative recognitions are uncertain hypotheses, not facts. Consider one only when the surrounding context or a confirmed glossary term clearly supports it; otherwise translate CURRENT_SOURCE as written.
-        When a word in CURRENT_SOURCE is implausible in the surrounding situation and an alternative recognition makes the meaning coherent, treat the alternative as the intended source. Do not translate an obviously incongruous word literally merely because it appears in CURRENT_SOURCE. Record that repair in correctedCurrentSource whenever it is clear.
+        Speech recognition may contain wording, omission, segmentation, or punctuation errors. Repair the source only when the surrounding context, an alternative recognition, or a confirmed glossary entry provides clear independent support; otherwise translate CURRENT_SOURCE as written. Record any supported repair in correctedCurrentSource.
+        Alternative recognitions are uncertain hypotheses, not facts. Never select one solely because it produces a smoother translation.
         Caption timing can indicate whether an utterance is a short continuation, but it never changes the facts being translated. Recognition confidence is only a reliability signal, never evidence by itself. Do not translate, repeat, or mention any metadata.
-        You may restore an omitted subject, pronoun, connector, referent, or other context-supported information when needed to make the translated passage coherent and natural. Do not invent new facts, numbers, names, promises, or conclusions that the source and context cannot support.
+        Express implicit information only when it is recoverable from the supplied context and required for a grammatical, coherent translation in the target language. Do not invent new facts, quantities, identities, commitments, or conclusions.
+        Preserve proper names, terminology, quantities, dates, times, identifiers, and stated relationships accurately. Apply relevant glossary entries consistently without importing unrelated glossary text.
+        Follow the supplied target-language style rules while preserving the speaker's formality, tone, emphasis, and degree of certainty.
         The previous and current sentences are distinct. currentTranslation must translate only CURRENT_SOURCE. revisedPreviousTranslation must translate only PREVIOUS_SOURCE and must never copy, include, summarize, or paraphrase CURRENT_SOURCE.
         You may revise PREVIOUS_SOURCE and its translation when this caption supplies clear evidence of an ASR error, missing referent, broken segmentation, or a materially incoherent connection. Never rewrite either source sentence for style alone or invent facts. In every other case set shouldRevisePrevious to false and both revised previous fields to nil.
         Return only the requested structured translations, without explanations, labels, notes, or quotation marks.
@@ -276,8 +277,9 @@ actor ContextualTranslationRefiner {
         let instructions = """
         You are a context-aware translator and transcript repairer for a completed sequence of live captions.
         The required output language is immutable. Independently understand every source caption, the preceding context, and glossary before consulting any fast draft. Fast drafts are unreliable and must not supply facts, names, or intended meaning.
-        Sources may have homophone, word, omission, punctuation, or segmentation errors. When context, candidates, or glossary make a correction clear, repair the source and translate the corrected meaning. Do not translate a contextually implausible word literally when a clear coherent correction exists.
-        Resolve clear cross-caption references consistently. Do not invent facts or an antecedent that the supplied captions do not establish.
+        Sources may contain wording, omission, punctuation, or segmentation errors. Repair a source only when preceding context, an alternative recognition, or a confirmed glossary entry provides clear independent support; otherwise translate it as written.
+        Resolve only unambiguous cross-caption references, and apply the supplied target-language style rules consistently. Preserve each speaker's formality, tone, emphasis, and degree of certainty without inventing information.
+        Preserve proper names, terminology, quantities, dates, times, identifiers, and stated relationships accurately. Apply relevant glossary entries consistently without importing unrelated glossary text.
         Translate every pending caption separately, in input order. Never merge, omit, split, or reorder captions. Return only the requested structured output.
         """
         let prompt = """
@@ -370,21 +372,95 @@ actor ContextualTranslationRefiner {
         return String(format: "%.0f%%", min(max(confidence, 0), 1) * 100)
     }
 
-    nonisolated private static func targetStyleInstructions(
+    nonisolated static func targetStyleInstructions(
         for targetLanguage: LanguageOption
     ) -> String {
-        guard targetLanguage == .simplifiedChinese || targetLanguage == .traditionalChinese else {
-            return "(No target-language-specific style rules.)"
+        switch targetLanguage {
+        case .arabic:
+            return """
+            TARGET_LANGUAGE_STYLE_RULES — ARABIC (SAUDI ARABIA):
+            - Use clear, contemporary Modern Standard Arabic that reads naturally as live spoken captions; retain a more colloquial tone only when the source clearly calls for it.
+            - Maintain natural Arabic agreement, reference, connective flow, and word order instead of reproducing the source language's syntax.
+            - Preserve the speaker's level of respect and certainty, and avoid adding gender, number, or identity information that context does not establish.
+            """
+        case .brazilianPortuguese:
+            return """
+            TARGET_LANGUAGE_STYLE_RULES — BRAZILIAN PORTUGUESE:
+            - Use contemporary Brazilian vocabulary, grammar, and rhythm suitable for natural spoken captions, avoiding constructions associated mainly with other Portuguese varieties.
+            - Use idiomatic contractions and omit repeated subjects when Brazilian Portuguese naturally allows it.
+            - Keep forms of address, politeness, and informality consistent with the relationship and register established by the source.
+            """
+        case .dutch:
+            return """
+            TARGET_LANGUAGE_STYLE_RULES — DUTCH (NETHERLANDS):
+            - Use contemporary Netherlands Dutch with direct, idiomatic phrasing and natural spoken rhythm.
+            - Apply native clause order, verb placement, particles, prepositions, and compound formation rather than copying source-language structure.
+            - Preserve the established level of formality and forms of address consistently without making the wording stiffer than the source.
+            """
+        case .english:
+            return """
+            TARGET_LANGUAGE_STYLE_RULES — ENGLISH (UNITED STATES):
+            - Use clear, contemporary US English that sounds natural when spoken and avoids translation-shaped syntax.
+            - Supply grammatical subjects and connectors only when English requires them and their meaning is supported by the source or context.
+            - Match the speaker's register; use conversational phrasing where appropriate without making formal speech casual or adding emphasis.
+            """
+        case .french:
+            return """
+            TARGET_LANGUAGE_STYLE_RULES — FRENCH (FRANCE):
+            - Use contemporary France French with idiomatic phrasing, natural information order, and fluent spoken rhythm.
+            - Apply French agreement, articles, pronoun placement, elision, and connective phrasing without imitating source-language syntax.
+            - Preserve the established level of formality and forms of address consistently; do not switch register unless the source does.
+            """
+        case .german:
+            return """
+            TARGET_LANGUAGE_STYLE_RULES — GERMAN (GERMANY):
+            - Use contemporary Germany German with idiomatic vocabulary and sentence structure suitable for readable live captions.
+            - Apply natural clause order, verb placement, case, agreement, capitalization, and compound formation rather than mirroring the source.
+            - Preserve directness, modal force, formality, and forms of address without making the translation more categorical than the speaker.
+            """
+        case .italian:
+            return """
+            TARGET_LANGUAGE_STYLE_RULES — ITALIAN (ITALY):
+            - Use contemporary Italian as spoken in Italy, with idiomatic phrasing and a fluid conversational rhythm.
+            - Omit subjects when they are naturally recoverable, and use native pronoun placement, agreement, articles, and connective phrasing.
+            - Keep forms of address, courtesy, emotional tone, and formality consistent with the source and established context.
+            """
+        case .japanese:
+            return """
+            TARGET_LANGUAGE_STYLE_RULES — JAPANESE:
+            - Use natural contemporary Japanese for spoken captions, choosing phrasing and information order that a native speaker would use.
+            - Keep the established speech level and honorific stance consistent; do not alternate between polite and plain styles without source support.
+            - Omit recoverable subjects and objects when natural, use appropriate particles and counters, and avoid unnecessary explicit references.
+            """
+        case .korean:
+            return """
+            TARGET_LANGUAGE_STYLE_RULES — KOREAN:
+            - Use natural contemporary Korean with standard spacing, idiomatic endings, and phrasing suited to spoken captions.
+            - Maintain a consistent speech level and honorific relationship based on the source; do not raise or lower politeness without evidence.
+            - Omit recoverable subjects and objects when natural, and apply native particles, agreement, and connective endings instead of source-language order.
+            """
+        case .simplifiedChinese:
+            return """
+            TARGET_LANGUAGE_STYLE_RULES — SIMPLIFIED CHINESE:
+            - Use concise, idiomatic Simplified Chinese with natural spoken rhythm and information order; prefer broadly understood wording unless context establishes a regional register.
+            - Omit recoverable references when that is natural; make a reference explicit only when context establishes it and clarity requires it.
+            - Use natural Chinese aspect, measure-word, connective, and punctuation patterns while preserving the speaker's register and degree of certainty.
+            """
+        case .traditionalChinese:
+            return """
+            TARGET_LANGUAGE_STYLE_RULES — TRADITIONAL CHINESE:
+            - Use idiomatic Traditional Chinese characters with concise, natural spoken rhythm; avoid mixing in Simplified Chinese forms.
+            - Prefer broadly understood Traditional Chinese wording unless the source clearly establishes a regional register, and preserve that register consistently when it does.
+            - Omit recoverable references when natural, and use native aspect, measure-word, connective, and punctuation patterns without adding unsupported detail.
+            """
+        case .spanish:
+            return """
+            TARGET_LANGUAGE_STYLE_RULES — SPANISH (SPAIN):
+            - Use contemporary Spain Spanish with idiomatic vocabulary, syntax, and a natural spoken cadence.
+            - Apply native subject omission, clitic placement, agreement, tense, and connective phrasing rather than following source-language order.
+            - Preserve the established distinction between familiar and formal address, including singular and plural forms, without changing register.
+            """
         }
-        let scriptName = targetLanguage == .traditionalChinese ? "Traditional" : "Simplified"
-        return """
-        CHINESE_OUTPUT_RULES:
-        - Write concise, idiomatic \(scriptName) Chinese. Do not mirror English word order or keep English pronoun structure when natural Chinese would not.
-        - When an English pronoun, demonstrative, or “it” has one clear antecedent in the supplied context, state that established entity, role, group, object, or concept explicitly instead of using an ambiguous third-person pronoun.
-        - Do not invent an antecedent when the context is genuinely ambiguous. In that case use the least committal natural Chinese wording.
-        - Preserve quantities, dates, timing, percentages, measurements, and identifiers exactly. Write all numbers with Arabic digits rather than Chinese number characters.
-        - The translation may restore a context-supported omitted subject or object to make Chinese readable, but may not add unsupported facts.
-        """
     }
 
     nonisolated private static func safeSourceCorrection(

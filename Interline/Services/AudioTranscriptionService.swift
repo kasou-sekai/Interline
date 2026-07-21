@@ -340,13 +340,44 @@ nonisolated struct ProvisionalTranscriptAssembler: Sendable {
         return snapshot
     }
 
-    mutating func advanceFinalizedThrough(_ timestamp: TimeInterval) -> Snapshot? {
+    mutating func advanceFinalizedThrough(
+        _ timestamp: TimeInterval,
+        matching finalizedText: String? = nil
+    ) -> Snapshot? {
         finalizedSegments.removeAll { $0.endTimestamp <= timestamp + 0.03 }
         if let volatileSegment,
            volatileSegment.endTimestamp <= timestamp + 0.03 {
             self.volatileSegment = nil
         }
+        if let finalizedText {
+            reconcileFinalizedText(finalizedText, through: timestamp)
+        }
         return snapshot
+    }
+
+    /// SpeechTranscriber and DictationTranscriber can describe the same audio
+    /// with slightly different ranges and wording. Time-only cleanup leaves a
+    /// duplicate gray row when Dictation runs a little past the accurate range.
+    /// Remove only a matching prefix from overlapping segments, preserving any
+    /// genuinely newer tail which is already visible.
+    mutating func reconcileFinalizedText(
+        _ finalizedText: String,
+        through timestamp: TimeInterval
+    ) {
+        finalizedSegments = finalizedSegments.compactMap {
+            Self.reconciled(
+                $0,
+                with: finalizedText,
+                finalizedThrough: timestamp
+            )
+        }
+        if let volatileSegment {
+            self.volatileSegment = Self.reconciled(
+                volatileSegment,
+                with: finalizedText,
+                finalizedThrough: timestamp
+            )
+        }
     }
 
     mutating func reset() {
@@ -397,6 +428,106 @@ nonisolated struct ProvisionalTranscriptAssembler: Sendable {
         }
     }
 
+    private static func reconciled(
+        _ segment: Segment,
+        with finalizedText: String,
+        finalizedThrough: TimeInterval
+    ) -> Segment? {
+        // A later segment may legitimately repeat similar words. Fuzzy cleanup
+        // is restricted to the small range in which the two Apple modules can
+        // disagree about an acoustic boundary.
+        guard segment.timestamp <= finalizedThrough + 0.40 else { return segment }
+        guard let remainder = remainderAfterRemovingFinalizedPrefix(
+            from: segment.text,
+            matching: finalizedText
+        ) else {
+            return nil
+        }
+        guard remainder != segment.text else { return segment }
+        return Segment(
+            timestamp: max(segment.timestamp, finalizedThrough),
+            endTimestamp: max(finalizedThrough, segment.endTimestamp),
+            text: remainder
+        )
+    }
+
+    /// Returns the untouched text when there is no convincing match, `nil`
+    /// when the entire preview is duplicated, or the genuinely new suffix.
+    private static func remainderAfterRemovingFinalizedPrefix(
+        from preview: String,
+        matching finalized: String
+    ) -> String? {
+        let target = normalizedForReconciliation(finalized)
+        guard target.count >= 4 else { return preview }
+
+        let minimumCandidateLength = max(3, Int(Double(target.count) * 0.70))
+        let maximumCandidateLength = max(
+            minimumCandidateLength,
+            Int(Double(target.count) * 1.30) + 2
+        )
+        var bestBoundary: String.Index?
+        var bestScore = 0.0
+        var boundary = preview.startIndex
+        while boundary < preview.endIndex {
+            preview.formIndex(after: &boundary)
+            let candidate = normalizedForReconciliation(String(preview[..<boundary]))
+            guard candidate.count >= minimumCandidateLength else { continue }
+            if candidate.count > maximumCandidateLength { break }
+            let similarity = editSimilarity(candidate, target)
+            let lengthPenalty = Double(abs(candidate.count - target.count))
+                / Double(max(candidate.count, target.count))
+            let score = similarity - lengthPenalty * 0.12
+            if score > bestScore {
+                bestScore = score
+                bestBoundary = boundary
+            }
+        }
+
+        guard bestScore >= 0.76, let bestBoundary else { return preview }
+        var remainderStart = bestBoundary
+        let trailingFinalCharacters = CharacterSet.whitespacesAndNewlines.union(
+            CharacterSet(charactersIn: ".,;:!?。．、，；：！？）］｝〉》」』】\"'”’")
+        )
+        while remainderStart < preview.endIndex,
+              preview[remainderStart].unicodeScalars.allSatisfy({
+                  trailingFinalCharacters.contains($0)
+              }) {
+            preview.formIndex(after: &remainderStart)
+        }
+        let remainder = preview[remainderStart...]
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let meaningfulRemainder = normalizedForReconciliation(remainder)
+        return meaningfulRemainder.isEmpty ? nil : remainder
+    }
+
+    private static func normalizedForReconciliation(_ text: some StringProtocol) -> String {
+        String(text.lowercased().unicodeScalars.filter {
+            CharacterSet.alphanumerics.contains($0)
+        })
+    }
+
+    private static func editSimilarity(_ lhs: String, _ rhs: String) -> Double {
+        let left = Array(lhs)
+        let right = Array(rhs)
+        guard !left.isEmpty || !right.isEmpty else { return 1 }
+        var previous = Array(0...right.count)
+        for (leftIndex, leftCharacter) in left.enumerated() {
+            var current = [leftIndex + 1]
+            current.reserveCapacity(right.count + 1)
+            for (rightIndex, rightCharacter) in right.enumerated() {
+                current.append(
+                    min(
+                        current[rightIndex] + 1,
+                        previous[rightIndex + 1] + 1,
+                        previous[rightIndex] + (leftCharacter == rightCharacter ? 0 : 1)
+                    )
+                )
+            }
+            previous = current
+        }
+        return 1 - Double(previous[right.count]) / Double(max(left.count, right.count))
+    }
+
     private static func formattedForLiveDisplay(
         _ text: String,
         language: LanguageOption
@@ -409,27 +540,89 @@ nonisolated struct ProvisionalTranscriptAssembler: Sendable {
         default: return text
         }
 
+        return text
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map {
+                wrapParagraph(
+                    String($0),
+                    maximumLineCharacters: maximumLineCharacters,
+                    language: language
+                )
+            }
+            .joined(separator: "\n")
+    }
+
+    /// Keep a fast CJK preview compact without inserting a visual break in the
+    /// middle of a Japanese word. A small overflow is preferable to producing
+    /// lines such as `感` / `情を知って…` or leaving punctuation by itself.
+    private static func wrapParagraph(
+        _ text: String,
+        maximumLineCharacters: Int,
+        language: LanguageOption
+    ) -> String {
+        guard text.count > maximumLineCharacters else { return text }
+
         let naturalBreaks: Set<Character> = [
             ",", ".", ";", ":", "!", "?", "。", "，", "、", "；", "：", "！", "？"
         ]
+        let tokenizer = NLTokenizer(unit: .word)
+        tokenizer.setLanguage(NLLanguage(rawValue: language.rawValue))
+        tokenizer.string = text
+        let tokenEnds = tokenizer
+            .tokens(for: text.startIndex..<text.endIndex)
+            .map(\.upperBound)
+
         var lines: [String] = []
-        var line = ""
-        for character in text {
-            if character == "\n" {
-                if !line.isEmpty { lines.append(line) }
-                line = ""
-                continue
+        var start = text.startIndex
+        while text[start...].count > maximumLineCharacters {
+            let target = text.index(start, offsetBy: maximumLineCharacters)
+            let minimum = text.index(
+                start,
+                offsetBy: maximumLineCharacters / 2,
+                limitedBy: target
+            ) ?? start
+
+            var punctuationBoundary: String.Index?
+            var cursor = minimum
+            while cursor < target {
+                let next = text.index(after: cursor)
+                if naturalBreaks.contains(text[cursor]) {
+                    punctuationBoundary = next
+                }
+                cursor = next
             }
-            line.append(character)
-            let hasNaturalBreak = naturalBreaks.contains(character)
-                && line.count >= maximumLineCharacters / 2
-            if line.count >= maximumLineCharacters || hasNaturalBreak {
-                lines.append(line)
-                line = ""
+            var boundary = punctuationBoundary
+                ?? tokenEnds.last(where: { $0 > minimum && $0 <= target })
+                ?? target
+
+            if language == .japanese,
+               shouldAttachLineStartToPrevious(text[boundary...]),
+               let extended = tokenEnds.first(where: { $0 > boundary }),
+               text[start..<extended].count <= maximumLineCharacters + 5 {
+                boundary = extended
             }
+            guard boundary > start else { break }
+            lines.append(String(text[start..<boundary]))
+            start = boundary
         }
-        if !line.isEmpty { lines.append(line) }
+        lines.append(String(text[start...]))
         return lines.joined(separator: "\n")
+    }
+
+    private static func shouldAttachLineStartToPrevious(_ remainder: Substring) -> Bool {
+        let compact = remainder.drop(while: \.isWhitespace)
+        guard let first = compact.first else { return false }
+        let forbiddenLeadingCharacters: Set<Character> = [
+            "、", "。", "，", "．", "！", "？", "）", "］", "｝", "〉", "》", "」", "』", "】",
+            "ぁ", "ぃ", "ぅ", "ぇ", "ぉ", "っ", "ゃ", "ゅ", "ょ", "ゎ", "ァ", "ィ", "ゥ", "ェ", "ォ",
+            "ッ", "ャ", "ュ", "ョ", "ヮ", "ー", "々", "ゝ", "ゞ", "ヽ", "ヾ"
+        ]
+        if forbiddenLeadingCharacters.contains(first) { return true }
+        let continuationStarters = [
+            "ので", "のに", "けど", "から", "まで", "って", "なら", "たり", "だり",
+            "か", "が", "を", "に", "へ", "と", "で", "の", "も", "や", "ね", "よ", "し", "て", "ば"
+        ]
+        return continuationStarters.contains { compact.hasPrefix($0) }
     }
 }
 
@@ -455,6 +648,7 @@ nonisolated struct StableCaptionSegmenter: Sendable {
     // The earlier 14-second / 42-word caps split normal broadcast sentences
     // such as "...what is the world of / work they will step into?". A caption
     // may now grow to a full spoken sentence before a safety cap applies.
+    private static let bufferingSegmentationDelay: TimeInterval = 2
     private static let maximumCaptionDuration: TimeInterval = 20
     private static let maximumEstimatedWordCount = 75
     /// Hold recognizer-provided terminal punctuation briefly. This is enough to
@@ -484,7 +678,17 @@ nonisolated struct StableCaptionSegmenter: Sendable {
     /// fragments settle quickly; tiny acknowledgements get a slightly longer
     /// quiet window in which the recognizer can append more speech.
     var pendingConfirmationGrace: Duration? {
-        guard pending != nil else { return nil }
+        guard let pending else { return nil }
+        if Self.endsSentence(pending.text) {
+            return terminalConfirmationGrace
+        }
+        // Japanese frequently finalizes acoustic fragments in the middle of a
+        // word or immediately before a particle. Keep fast preview/rough
+        // translation visible, but give the accurate stream enough time to
+        // attach that short continuation before persisting a separate row.
+        if language == .japanese {
+            return .milliseconds(max(profile.confirmationMilliseconds, 750))
+        }
         if hasTerminalAwaitingConfirmation {
             return terminalConfirmationGrace
         }
@@ -548,24 +752,54 @@ nonisolated struct StableCaptionSegmenter: Sendable {
 
         var updates: [TranscriptionUpdate] = []
         if let pending {
-            let hasNaturalPause = timestamp - pending.endTimestamp >= profile.pauseBoundary
+            let interval = timestamp - pending.endTimestamp
+            let hasNaturalPause = interval >= profile.pauseBoundary
             let hasTerminal = Self.endsSentence(pending.text)
             let isReadable = Self.isReadableFinalCaption(
                 pending.text,
                 language: language,
                 profile: profile
             )
-            let hasReachedPreferredLength = language.prefersIncrementalDictationPreview
+            let usesEarlyLengthBoundary = language == .simplifiedChinese
+                || language == .traditionalChinese
+                || language == .korean
+            let nextIsReadable = Self.isReadableFinalCaption(
+                phrase,
+                language: language,
+                profile: profile
+            )
+            let hasReachedPreferredLength = usesEarlyLengthBoundary
+                && nextIsReadable
                 && Self.hasReachedPreferredReadingLength(
                     pending.text,
                     language: language,
                     profile: profile
                 )
+            let hasReachedHardLength = Self.hasReachedReadingLimit(
+                pending.text,
+                language: language,
+                profile: profile
+            )
+            // Once two seconds of speech are represented by the buffer, begin
+            // a new caption at the next linguistically safe fragment boundary.
+            // Looking at the incoming fragment before flushing avoids cutting
+            // Japanese words and conjugations merely to hit an exact deadline.
+            let hasReachedBufferingTimeout = max(timestamp, endTimestamp)
+                - pending.timestamp >= Self.bufferingSegmentationDelay
+            let keepsLinguisticBoundary = Self.shouldKeepBoundaryJoined(
+                pending.text,
+                phrase,
+                interval: interval,
+                language: language
+            )
             let endsCompleteSentence = hasTerminal
                 && !Self.shouldContinue(after: pending, with: phrase, language: language)
-            if (hasReachedPreferredLength && isReadable)
-                || (hasNaturalPause && isReadable)
-                || endsCompleteSentence,
+            if !keepsLinguisticBoundary,
+               ((hasReachedPreferredLength && isReadable)
+                    || hasReachedHardLength
+                    || (hasReachedBufferingTimeout && isReadable)
+                    || (hasNaturalPause && isReadable)
+                    || endsCompleteSentence),
                let update = flush() {
                 updates.append(update)
             }
@@ -609,9 +843,18 @@ nonisolated struct StableCaptionSegmenter: Sendable {
         }
 
         guard let pending else { return updates }
+        // Japanese needs one fragment of lookahead before a hard-length split:
+        // SpeechTranscriber can finalize at `感` / `情` or `旅し` / `て`.
+        // The quiet-window timer still bounds the wait when no fragment follows.
+        let canFlushHardLimitWithoutLookahead = language != .japanese
+            && Self.hasReachedReadingLimit(
+                pending.text,
+                language: language,
+                profile: profile
+            )
         if forceTerminalFlush
             || Self.isStandaloneAcknowledgement(pending.text)
-            || Self.hasReachedReadingLimit(pending.text, language: language, profile: profile)
+            || canFlushHardLimitWithoutLookahead
             || pending.endTimestamp - pending.timestamp >= Self.maximumCaptionDuration
             || pending.estimatedWordCount >= Self.maximumEstimatedWordCount,
            let update = flush() {
@@ -723,6 +966,46 @@ nonisolated struct StableCaptionSegmenter: Sendable {
             .first
             .map { $0.lowercased() } ?? ""
         return continuationStarters.contains(firstWord)
+    }
+
+    private static func shouldKeepBoundaryJoined(
+        _ lhs: String,
+        _ rhs: String,
+        interval: TimeInterval,
+        language: LanguageOption
+    ) -> Bool {
+        guard !endsSentence(lhs) else { return false }
+        if boundarySplitsWord(lhs, rhs, language: language) {
+            return true
+        }
+
+        let meaningfulCharacters = rhs.lazy.filter { $0.isLetter || $0.isNumber }.count
+        if meaningfulCharacters <= 2, interval < 1.0 {
+            return true
+        }
+        guard language == .japanese, interval < 1.3 else { return false }
+        let continuation = rhs.trimmingCharacters(in: .whitespacesAndNewlines)
+        let continuationStarters = [
+            "ので", "のに", "けど", "から", "まで", "って", "なら", "たり", "だり",
+            "か", "が", "を", "に", "へ", "と", "で", "の", "も", "や", "ね", "よ", "し", "て", "ば"
+        ]
+        return continuationStarters.contains { continuation.hasPrefix($0) }
+    }
+
+    private static func boundarySplitsWord(
+        _ lhs: String,
+        _ rhs: String,
+        language: LanguageOption
+    ) -> Bool {
+        let joined = join(lhs, rhs, language: language)
+        guard joined.count > lhs.count else { return false }
+        let boundary = joined.index(joined.startIndex, offsetBy: lhs.count)
+        let tokenizer = NLTokenizer(unit: .word)
+        tokenizer.setLanguage(NLLanguage(rawValue: language.rawValue))
+        tokenizer.string = joined
+        return tokenizer.tokens(for: joined.startIndex..<joined.endIndex).contains {
+            $0.lowerBound < boundary && $0.upperBound > boundary
+        }
     }
 
     private static func isStandaloneAcknowledgement(_ text: String) -> Bool {
@@ -1133,6 +1416,11 @@ nonisolated enum AudioInputTapBridge {
 
 @MainActor
 final class AudioTranscriptionService {
+    private struct AccurateFinalization {
+        let endTimestamp: TimeInterval
+        let text: String
+    }
+
     var onUpdate: ((TranscriptionUpdate) -> Void)?
     var onInterruption: ((Bool, String) -> Void)?
     var onFailure: ((String) -> Void)?
@@ -1155,6 +1443,7 @@ final class AudioTranscriptionService {
     private var timelineOffset: TimeInterval = 0
     private var lastEmittedTimestamp: TimeInterval = 0
     private var accurateFinalizedThrough: TimeInterval = 0
+    private var recentAccurateFinalizations: [AccurateFinalization] = []
     private var pendingPreviewUpdate: TranscriptionUpdate?
     private var captionSegmenter = StableCaptionSegmenter()
     private var provisionalCaptionStabilizer = ProvisionalCaptionStabilizer()
@@ -1231,6 +1520,7 @@ final class AudioTranscriptionService {
         provisionalCaptionStabilizer.reset()
         discardPendingPreview()
         accurateFinalizedThrough = 0
+        recentAccurateFinalizations.removeAll(keepingCapacity: true)
         runtimeFailureReported = false
         routeRequiresRestart = false
 
@@ -1360,7 +1650,8 @@ final class AudioTranscriptionService {
                             continue
                         }
                         let remainingPreview = self?.discardPendingPreview(
-                            finalizedThrough: relativeEndTimestamp
+                            finalizedThrough: relativeEndTimestamp,
+                            matching: text
                         )
                         self?.delayedCaptionFlushTask?.cancel()
                         self?.delayedCaptionFlushTask = nil
@@ -1469,14 +1760,22 @@ final class AudioTranscriptionService {
             lastEmittedTimestamp,
             timelineOffset + relativeEndTimestamp
         )
-        guard let snapshot = previewAssembler.append(
+        guard previewAssembler.append(
             text,
             timestamp: relativeTimestamp,
             endTimestamp: relativeEndTimestamp,
             isFinal: isFinal
-        ) else {
+        ) != nil else {
             return
         }
+        for finalization in recentAccurateFinalizations
+        where relativeTimestamp <= finalization.endTimestamp + 0.40 {
+            previewAssembler.reconcileFinalizedText(
+                finalization.text,
+                through: finalization.endTimestamp
+            )
+        }
+        guard let snapshot = previewAssembler.snapshot else { return }
         publishPreviewSnapshot(
             snapshot,
             confidence: confidence,
@@ -1536,12 +1835,29 @@ final class AudioTranscriptionService {
 
     @discardableResult
     private func discardPendingPreview(
-        finalizedThrough: TimeInterval? = nil
+        finalizedThrough: TimeInterval? = nil,
+        matching finalizedText: String? = nil
     ) -> ProvisionalTranscriptAssembler.Snapshot? {
         let remainingSnapshot: ProvisionalTranscriptAssembler.Snapshot?
         if let finalizedThrough {
             accurateFinalizedThrough = max(accurateFinalizedThrough, finalizedThrough)
-            remainingSnapshot = previewAssembler.advanceFinalizedThrough(finalizedThrough)
+            if let finalizedText {
+                recentAccurateFinalizations.append(
+                    AccurateFinalization(
+                        endTimestamp: finalizedThrough,
+                        text: finalizedText
+                    )
+                )
+                if recentAccurateFinalizations.count > 8 {
+                    recentAccurateFinalizations.removeFirst(
+                        recentAccurateFinalizations.count - 8
+                    )
+                }
+            }
+            remainingSnapshot = previewAssembler.advanceFinalizedThrough(
+                finalizedThrough,
+                matching: finalizedText
+            )
         } else {
             previewAssembler.reset()
             remainingSnapshot = nil
