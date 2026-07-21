@@ -39,3 +39,11 @@ Interline offers transcription and translation options for:
 - Spanish (Spain)
 
 The app interface is localized in the same 12 languages. Actual speech-model and translation-pair availability depends on the models supported by the device and operating system.
+
+## How Codex Helps Build Interline
+
+Interline is developed through an idea-driven, AI-assisted workflow. I define the product direction, describe the features I want to build, and provide those requirements to Codex. Codex then implements new functionality, modifies existing code, or fixes reported problems.
+
+After each change, I run the project, inspect the result, and verify that the feature works as intended. If I find an issue or the implementation does not match my expectations, I describe what needs to change and ask Codex to revise it. This cycle continues until the result meets the project’s requirements.
+
+I remain responsible for the product ideas, requirements, decisions, and final acceptance, while Codex serves as a coding collaborator that helps turn those ideas into working software.
