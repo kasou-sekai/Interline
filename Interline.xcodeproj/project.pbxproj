@@ -314,7 +314,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = Interline;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
-				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Interline uses the microphone to create live bilingual captions. Audio is not recorded.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Interline uses the microphone for live bilingual captions. Conversation audio is recorded by default and can be turned off in Settings.";
 				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Interline uses on-device speech recognition to create live captions.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
@@ -344,7 +344,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = Interline;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
-				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Interline uses the microphone to create live bilingual captions. Audio is not recorded.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "Interline uses the microphone for live bilingual captions. Conversation audio is recorded by default and can be turned off in Settings.";
 				INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Interline uses on-device speech recognition to create live captions.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;

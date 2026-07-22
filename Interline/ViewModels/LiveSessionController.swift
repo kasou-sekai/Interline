@@ -186,6 +186,8 @@ final class LiveSessionController {
     private var provisionalCaptionIDs: [UUID] = []
     private var recentFinalSegmentKeys: [Int64] = []
     private var timerTask: Task<Void, Never>?
+    private var listeningStartedAt: Date?
+    private var accumulatedListeningDuration: TimeInterval = 0
     private var sessionRecord: SessionRecord?
     private var savedCaptions: [UUID: CaptionRecord] = [:]
     private var modelContext: ModelContext?
@@ -208,7 +210,10 @@ final class LiveSessionController {
         transcription.onInterruption = { [weak self] interrupted, message in
             guard let self else { return }
             self.notice = message
-            if interrupted, self.state == .listening { self.state = .paused }
+            if interrupted, self.state == .listening {
+                self.finishListeningInterval()
+                self.state = .paused
+            }
         }
         transcription.onFailure = { [weak self] message in
             Task { [weak self] in
@@ -314,6 +319,8 @@ final class LiveSessionController {
         modelContext = context
         nextOrder = 0
         elapsed = 0
+        listeningStartedAt = nil
+        accumulatedListeningDuration = 0
         captions.removeAll(keepingCapacity: true)
         provisionalCaptionID = nil
         provisionalCaptionIDs.removeAll(keepingCapacity: true)
@@ -361,6 +368,7 @@ final class LiveSessionController {
                 recordingURL: recordingURL
             )
             state = .listening
+            beginListeningInterval()
             startTimer()
         } catch {
             AudioRecordingStore.remove(filename: audioFilename)
@@ -380,6 +388,7 @@ final class LiveSessionController {
     func pause() {
         guard state == .listening else { return }
         transcription.pause()
+        finishListeningInterval()
         state = .paused
     }
 
@@ -389,6 +398,7 @@ final class LiveSessionController {
         do {
             try await transcription.resume()
             state = .listening
+            beginListeningInterval()
             notice = nil
         } catch {
             state = .paused
@@ -398,11 +408,20 @@ final class LiveSessionController {
 
     func end() async {
         guard isActive, state != .ending else { return }
+        finishListeningInterval()
         state = .ending
         cancelProvisionalTranslation(clearQueuedWork: true)
         timerTask?.cancel()
         timerTask = nil
-        await transcription.stop()
+        let recordingFailure = await transcription.stop()
+
+        if let recordingFailure, let record = sessionRecord {
+            AudioRecordingStore.remove(filename: record.audioFilename)
+            record.audioFilename = nil
+            errorMessage = String(
+                localized: "Unable to save conversation audio: \(recordingFailure)"
+            )
+        }
 
         let sessionID = sessionRecord?.id
         let completedTranslations: Bool
@@ -414,6 +433,7 @@ final class LiveSessionController {
 
         if let record = sessionRecord {
             record.endedAt = .now
+            record.capturedDuration = accumulatedListeningDuration
             record.wasAIAvailable = record.captions.contains { $0.translationState == .refined }
             do {
                 try modelContext?.save()
@@ -1158,6 +1178,7 @@ final class LiveSessionController {
     private func handleTranscriptionFailure(_ message: String) async {
         guard isActive, state != .ending else { return }
         errorMessage = message
+        finishListeningInterval()
         state = .paused
         await transcription.abort()
         await end()
@@ -1263,5 +1284,16 @@ final class LiveSessionController {
                 if self.state == .listening { self.elapsed += 1 }
             }
         }
+    }
+
+    private func beginListeningInterval() {
+        guard listeningStartedAt == nil else { return }
+        listeningStartedAt = .now
+    }
+
+    private func finishListeningInterval() {
+        guard let listeningStartedAt else { return }
+        accumulatedListeningDuration += max(0, Date.now.timeIntervalSince(listeningStartedAt))
+        self.listeningStartedAt = nil
     }
 }

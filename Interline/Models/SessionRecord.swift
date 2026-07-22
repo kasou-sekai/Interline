@@ -13,6 +13,7 @@ final class SessionRecord {
     var wasAIAvailable: Bool
     var summary: String = ""
     var audioFilename: String?
+    var capturedDuration: TimeInterval?
 
     @Relationship(deleteRule: .cascade, inverse: \CaptionRecord.session)
     var captions: [CaptionRecord]
@@ -28,6 +29,7 @@ final class SessionRecord {
         wasAIAvailable: Bool = false,
         summary: String = "",
         audioFilename: String? = nil,
+        capturedDuration: TimeInterval? = nil,
         captions: [CaptionRecord] = []
     ) {
         self.id = id
@@ -40,6 +42,7 @@ final class SessionRecord {
         self.wasAIAvailable = wasAIAvailable
         self.summary = summary
         self.audioFilename = audioFilename
+        self.capturedDuration = capturedDuration
         self.captions = captions
     }
 
@@ -52,6 +55,9 @@ final class SessionRecord {
     }
 
     var duration: TimeInterval {
+        if let capturedDuration {
+            return max(0, capturedDuration)
+        }
         if let endedAt {
             return max(0, endedAt.timeIntervalSince(startedAt))
         }

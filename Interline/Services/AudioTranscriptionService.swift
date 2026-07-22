@@ -833,12 +833,15 @@ nonisolated struct StableCaptionSegmenter: Sendable {
                 interval: interval,
                 language: language
             )
+            let incomingNeedsLookahead = language == .japanese
+                && interval < 1.3
+                && Self.endsWithSingleLexicalToken(phrase, language: language)
             let endsCompleteSentence = hasTerminal
                 && !Self.shouldContinue(after: pending, with: phrase, language: language)
             if !keepsLinguisticBoundary,
                ((hasReachedPreferredLength && isReadable)
-                    || hasReachedHardLength
-                    || (hasReachedBufferingTimeout && isReadable)
+                    || (hasReachedHardLength && !incomingNeedsLookahead)
+                    || (hasReachedBufferingTimeout && isReadable && !incomingNeedsLookahead)
                     || (hasNaturalPause && isReadable)
                     || endsCompleteSentence),
                let update = flush() {
@@ -1052,6 +1055,18 @@ nonisolated struct StableCaptionSegmenter: Sendable {
         return tokenizer.tokens(for: joined.startIndex..<joined.endIndex).contains {
             $0.lowerBound < boundary && $0.upperBound > boundary
         }
+    }
+
+    private static func endsWithSingleLexicalToken(
+        _ text: String,
+        language: LanguageOption
+    ) -> Bool {
+        guard !endsSentence(text),
+              let lastRange = wordTokenRanges(in: text, language: language).last,
+              lastRange.upperBound == text.endIndex else {
+            return false
+        }
+        return text[lastRange].count == 1
     }
 
     private static func isStandaloneAcknowledgement(_ text: String) -> Bool {
@@ -1547,8 +1562,13 @@ nonisolated enum AudioInputTapBridge {
         recordingSink: AudioRecordingSink?
     ) -> AVAudioNodeTapBlock {
         { buffer, _ in
-            recordingSink?.append(buffer)
-            guard let converted = converter.convert(buffer) else { return }
+            guard let converted = converter.convert(buffer) else {
+                recordingSink?.recordFailure(
+                    String(localized: "Microphone audio could not be converted for recording.")
+                )
+                return
+            }
+            recordingSink?.append(converted)
             continuation.yield(AnalyzerInput(buffer: converted))
         }
     }
@@ -1559,6 +1579,8 @@ nonisolated enum AudioInputTapBridge {
 /// near 30 MB without introducing a second microphone capture pipeline.
 nonisolated final class AudioRecordingSink: @unchecked Sendable {
     private let file: AVAudioFile
+    private let lock = NSLock()
+    private var storedFailureDescription: String?
 
     init(url: URL, inputFormat: AVAudioFormat) throws {
         let settings: [String: Any] = [
@@ -1576,7 +1598,28 @@ nonisolated final class AudioRecordingSink: @unchecked Sendable {
     }
 
     func append(_ buffer: AVAudioPCMBuffer) {
-        try? file.write(from: buffer)
+        lock.lock()
+        defer { lock.unlock() }
+        guard storedFailureDescription == nil else { return }
+        do {
+            try file.write(from: buffer)
+        } catch {
+            storedFailureDescription = error.localizedDescription
+        }
+    }
+
+    func recordFailure(_ description: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        if storedFailureDescription == nil {
+            storedFailureDescription = description
+        }
+    }
+
+    var failureDescription: String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return storedFailureDescription
     }
 }
 
@@ -1776,7 +1819,7 @@ final class AudioTranscriptionService {
             if recordingSink == nil, let recordingURL {
                 recordingSink = try AudioRecordingSink(
                     url: recordingURL,
-                    inputFormat: inputFormat
+                    inputFormat: analysisFormat
                 )
             }
 
@@ -1923,7 +1966,7 @@ final class AudioTranscriptionService {
             isRunning = true
             isPaused = false
         } catch {
-            await cleanUpAfterFailedStart()
+            await cleanUpAfterFailedStart(preserveRecording: preservingTimeline)
             if preservingTimeline {
                 // Keep the paused pipeline recoverable. A transient route or
                 // activation failure should be retryable from the same button.
@@ -2150,8 +2193,8 @@ final class AudioTranscriptionService {
         isPaused = false
     }
 
-    func stop() async {
-        guard isRunning else { return }
+    func stop() async -> String? {
+        guard isRunning else { return recordingSink?.failureDescription }
         engine.stop()
         delayedCaptionFlushTask?.cancel()
         delayedCaptionFlushTask = nil
@@ -2174,6 +2217,7 @@ final class AudioTranscriptionService {
         resultsTask = nil
         previewResultsTask = nil
         analyzer = nil
+        let recordingFailure = recordingSink?.failureDescription
         recordingSink = nil
         recordingURL = nil
         isRunning = false
@@ -2182,6 +2226,7 @@ final class AudioTranscriptionService {
         currentContextualStrings.removeAll(keepingCapacity: false)
         routeRequiresRestart = false
         await AudioSessionBridge.deactivate()
+        return recordingFailure
     }
 
     /// Finalization normally emits the last partial sentence, but system speech
@@ -2246,7 +2291,7 @@ final class AudioTranscriptionService {
         await AudioSessionBridge.deactivate()
     }
 
-    private func cleanUpAfterFailedStart() async {
+    private func cleanUpAfterFailedStart(preserveRecording: Bool) async {
         captionSegmenter.reset()
         discardPendingPreview()
         delayedCaptionFlushTask?.cancel()
@@ -2265,7 +2310,9 @@ final class AudioTranscriptionService {
         resultsTask = nil
         previewResultsTask = nil
         analyzer = nil
-        recordingSink = nil
+        if !preserveRecording {
+            recordingSink = nil
+        }
         isRunning = false
         isPaused = false
         await AudioSessionBridge.deactivate()

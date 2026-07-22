@@ -47,10 +47,12 @@ enum TranscriptExporter {
     static func subtitles(for session: SessionRecord) -> String {
         let captions = session.orderedCaptions
         return captions.enumerated().map { index, caption in
-            let nextTimestamp = captions.indices.contains(index + 1)
-                ? captions[index + 1].timestamp
-                : max(caption.timestamp + 2, session.duration)
-            let end = max(caption.timestamp + 0.5, nextTimestamp - 0.001)
+            let end: TimeInterval
+            if captions.indices.contains(index + 1) {
+                end = max(caption.timestamp + 0.5, captions[index + 1].timestamp - 0.001)
+            } else {
+                end = max(caption.timestamp + 2, session.duration)
+            }
             return [
                 "\(index + 1)",
                 "\(srtTimestamp(caption.timestamp)) --> \(srtTimestamp(end))",

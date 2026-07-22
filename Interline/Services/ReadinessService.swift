@@ -48,6 +48,11 @@ enum ReadinessState: Equatable {
 @MainActor
 @Observable
 final class ReadinessService {
+    private struct RefreshPair: Equatable {
+        let source: LanguageOption
+        let target: LanguageOption
+    }
+
     var microphone: ReadinessState = .checking
     var speechAuthorization: ReadinessState = .checking
     var appleIntelligence: ReadinessState = .checking
@@ -58,6 +63,8 @@ final class ReadinessService {
     var isChecking = false
     var lastError: String?
     private var refreshTask: Task<Void, Never>?
+    private var refreshPair: RefreshPair?
+    private var refreshID: UUID?
 
     var offlineReady: Bool {
         coreOfflineReady && appleIntelligence.isReady
@@ -76,17 +83,32 @@ final class ReadinessService {
         source: LanguageOption = .english,
         target: LanguageOption = .simplifiedChinese
     ) async {
+        let requestedPair = RefreshPair(source: source, target: target)
         if let refreshTask {
+            let runningPair = refreshPair
+            let runningID = refreshID
             await refreshTask.value
-            return
+            if runningPair == requestedPair { return }
+            if refreshID == runningID {
+                self.refreshTask = nil
+                refreshPair = nil
+                refreshID = nil
+            }
         }
+        let id = UUID()
         let task = Task { [weak self] in
             guard let self else { return }
             await self.performRefresh(source: source, target: target)
         }
+        refreshID = id
+        refreshPair = requestedPair
         refreshTask = task
         await task.value
-        refreshTask = nil
+        if refreshID == id {
+            refreshTask = nil
+            refreshPair = nil
+            refreshID = nil
+        }
     }
 
     private func performRefresh(source: LanguageOption, target: LanguageOption) async {

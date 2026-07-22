@@ -1036,6 +1036,20 @@ struct InterlineTests {
     }
 
     @Test
+    func testSessionDurationPrefersCapturedAudioTimeOverWallClockTime() {
+        let session = SessionRecord(
+            title: "Paused conversation",
+            startedAt: Date(timeIntervalSince1970: 1_000),
+            endedAt: Date(timeIntervalSince1970: 1_100),
+            sourceLanguage: .english,
+            targetLanguage: .simplifiedChinese,
+            capturedDuration: 42.5
+        )
+
+        #expect(session.duration == 42.5)
+    }
+
+    @Test
     func testAIRefinementRejectsChineseOutputForEnglishTarget() {
         #expect(
             !ContextualTranslationRefiner.isLanguageConsistent(

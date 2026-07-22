@@ -161,73 +161,73 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Interline uses the microphone to create live bilingual captions. Audio is saved only when you enable conversation recording."
+            "value" : "Interline uses the microphone for live bilingual captions. Conversation audio is recorded by default and can be turned off in Settings."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "并语使用麦克风生成实时双语字幕。仅当你开启对话录音时才会保存音频。"
+            "value" : "并语使用麦克风生成实时双语字幕。对话录音默认开启，可在“设置”中关闭。"
           }
         },
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "يستخدم Interline الميكروفون لإنشاء تسميات توضيحية ثنائية اللغة مباشرة. لا يُحفظ الصوت إلا عند تفعيل تسجيل المحادثة."
+            "value" : "يستخدم Interline الميكروفون لإنشاء تسميات توضيحية ثنائية اللغة مباشرة. يُسجَّل صوت المحادثة افتراضيًا ويمكن إيقافه من الإعدادات."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "O Interline usa o microfone para criar legendas bilíngues ao vivo. O áudio só é salvo quando você ativa a gravação da conversa."
+            "value" : "O Interline usa o microfone para criar legendas bilíngues ao vivo. O áudio da conversa é gravado por padrão e pode ser desativado nos Ajustes."
           }
         },
         "nl" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Interline gebruikt de microfoon om live tweetalige ondertiteling te maken. Audio wordt alleen bewaard als je gespreksopname inschakelt."
+            "value" : "Interline gebruikt de microfoon voor live tweetalige ondertiteling. Gespreksaudio wordt standaard opgenomen en kan in Instellingen worden uitgeschakeld."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Interline utilise le microphone pour créer des sous-titres bilingues en direct. L’audio n’est enregistré que si vous activez l’enregistrement de la conversation."
+            "value" : "Interline utilise le microphone pour créer des sous-titres bilingues en direct. L’audio de la conversation est enregistré par défaut et peut être désactivé dans Réglages."
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Interline verwendet das Mikrofon, um zweisprachige Live-Untertitel zu erstellen. Audio wird nur gespeichert, wenn du die Gesprächsaufnahme aktivierst."
+            "value" : "Interline verwendet das Mikrofon für zweisprachige Live-Untertitel. Gesprächsaudio wird standardmäßig aufgenommen und kann in den Einstellungen deaktiviert werden."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Interline usa il microfono per creare sottotitoli bilingui in tempo reale. L’audio viene salvato solo se attivi la registrazione della conversazione."
+            "value" : "Interline usa il microfono per creare sottotitoli bilingui in tempo reale. L’audio della conversazione viene registrato per impostazione predefinita e può essere disattivato in Impostazioni."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Interline はマイクを使用してリアルタイムの二言語字幕を作成します。会話の録音を有効にした場合のみ音声を保存します。"
+            "value" : "Interline はマイクを使用してリアルタイムの二言語字幕を作成します。会話の音声はデフォルトで録音され、設定でオフにできます。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Interline은 마이크를 사용하여 실시간 이중 언어 자막을 만듭니다. 대화 녹음을 켠 경우에만 오디오가 저장됩니다."
+            "value" : "Interline은 마이크를 사용하여 실시간 이중 언어 자막을 만듭니다. 대화 오디오는 기본적으로 녹음되며 설정에서 끌 수 있습니다."
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "並語使用麥克風產生即時雙語字幕。只有在你開啟對話錄音時才會儲存音訊。"
+            "value" : "並語使用麥克風產生即時雙語字幕。對話錄音預設開啟，可在「設定」中關閉。"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Interline usa el micrófono para crear subtítulos bilingües en directo. El audio solo se guarda cuando activas la grabación de la conversación."
+            "value" : "Interline usa el micrófono para crear subtítulos bilingües en directo. El audio de la conversación se graba de forma predeterminada y puede desactivarse en Ajustes."
           }
         }
       }
